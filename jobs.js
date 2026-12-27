@@ -1,7 +1,7 @@
 /** The background calendar: which feed to read, and how often. One job is one call. */
 import {
   DAY, HOUR, MINUTE,
-  parseJolpicaSchedule, parseEspn, parseNascar, parseSportsDb, parseStandings
+  parseJolpicaSchedule, parseEspn, parseNascar, parseSportsDb, parseStandings, parseMotoGp
 } from './sources.js';
 
 export const SERIES = ['F1', 'IndyCar', 'NASCAR', 'MotoGP', 'WEC', 'IMSA', 'WRC', 'Formula E'];
@@ -62,6 +62,14 @@ export function buildJobs(year, nowMs) {
     const s = series === 'Formula E' ? `${y - 1}-${y}` : String(y);
     sdb(`${key}:${y}`, key, series, `${SDB}/eventsseason.php?id=${league}&s=${s}`, false, optional);
   };
+
+  // A large reply that rarely changes. 2026 was already collected from SportsDB when this was added.
+  for (const y of [year, year + 1]) {
+    if (y > 2026) add({
+      id: `motogpSchedule:${y}`, health: 'motogpSchedule', series: 'MotoGP', everyMs: 6 * HOUR, optional: y !== year,
+      url: `https://api.motogp.pulselive.com/motogp/v1/events?seasonYear=${y}`, parse: parseMotoGp
+    });
+  }
 
   f1Schedule(year, FAST);
   const near = `&dates=${day(nowMs - 180 * DAY)}-${day(nowMs + 180 * DAY)}`;

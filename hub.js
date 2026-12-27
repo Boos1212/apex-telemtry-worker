@@ -5,12 +5,14 @@
 import { MINUTE, HOUR, DAY, dedupe, venueKey, coordsFor } from './sources.js';
 import { SERIES, buildJobs } from './jobs.js';
 import { STANDINGS_SERIES, standingsTitles, standingsUrl, parseWikiStandings } from './standings.js';
-import { FE_CALENDAR, pageUrl, parseEventLinks, parseSchedule, zoneLookup, feEvents, nextPage } from './formulae.js';
+import { FE_CALENDAR, pageUrl, parseEventLinks, parseRounds, untimedRaces, parseSchedule, zoneLookup, feEvents, nextPage } from './formulae.js';
 import {
   resultRequest, winnersUrl, parseWinners, pitStopsUrl, parsePitStops, OPENF1
 } from './details.js';
 import { createVapidKeys, sendPush, isPushEndpoint, validPushKeys } from './push.js';
-import { ALERTS, notificationsDue, wants } from './notify.js';
+import {
+  ALERTS, notificationsDue, wants, timeChanges, changeNotes, isQuiet, quietHours, previewNote, digest
+} from './notify.js';
 
 export const SCHEMA = 5;
 
@@ -396,13 +398,18 @@ export class Hub {
     if (nowMs - (meta.hosts.formulae || 0) < HOST_GAP) return;
     const state = this.get('fiae', { at: 0, slugs: [], pages: {}, zones: {}, error: null });
 
-    if (nowMs - state.at >= DAY) {
+    if (nowMs - state.at >= DAY || (!state.rounds && nowMs - state.at >= HOUR)) {
       const response = await this.fetchJson(FE_CALENDAR, true);
       if (!response) return;
       meta.hosts.formulae = nowMs;
       const slugs = response.ok ? parseEventLinks(response.data) : [];
       state.error = slugs.length ? null : `calendar: ${response.error || 'no event links found'}`;
-      if (slugs.length) state.slugs = slugs;
+      if (slugs.length) {
+        state.slugs = slugs;
+        // Added to what is known, in case a finished round leaves the page.
+        state.rounds = { ...state.rounds, ...Object.fromEntries(parseRounds(response.data)) };
+        this.fillFormulaE(state);
+      }
       state.at = slugs.length ? nowMs : nowMs - DAY + HOUR;
       return;
     }
@@ -435,7 +442,15 @@ export class Hub {
     if (JSON.stringify(this.data.get(`src:fiae:${slug}`)?.events) !== JSON.stringify(next)) {
       this.data.set(`src:fiae:${slug}`, { health: 'formulaE', series: 'Formula E', events: next });
       this.events = null;
+      this.fillFormulaE(state);
     }
+  }
+
+  /** Adds the calendar's races that the event pages leave out. */
+  fillFormulaE(state) {
+    const pages = [...this.data].filter(([key, value]) => key.startsWith('src:fiae:') && value).flatMap(([, value]) => value.events);
+    this.data.set('src:fiaeRounds', { health: 'formulaE', series: 'Formula E', events: untimedRaces(state.rounds || {}, pages) });
+    this.events = null;
   }
 
   /** Schedules and the rest: the most overdue job for each host, two minutes apart. */
@@ -521,25 +536,61 @@ export class Hub {
 
   async runNotifications(nowMs) {
     const subs = this.get('subs', {});
-    if (!Object.keys(subs).length) return;
+    const starts = this.get('starts', {});
+    if (!Object.keys(subs).length) {
+      // Nobody to tell, and by the next sign-up what is remembered would be old.
+      for (const id of Object.keys(starts)) delete starts[id];
+      return;
+    }
+    const events = this.fullEvents();
+    const changes = this.get('changes', []).filter((c) => nowMs - c.at < 2 * HOUR);
+    changes.push(...timeChanges(events, starts, nowMs));
+    this.data.set('changes', changes);
+
     const sent = this.get('sent', {});
-    const due = notificationsDue(this.fullEvents(), nowMs);
-    if (!due.length) return;
-    const vapid = await this.vapid();
-    let pushes = 0;
-    for (const note of due) {
-      for (const [endpoint, entry] of Object.entries(subs)) {
-        const id = `${note.id}|${entry.id}`;
-        if (sent[id] || !wants(entry, note) || pushes >= PER_TICK_PUSHES) continue;
-        pushes++;
-        try {
-          const { status } = await sendPush(entry.subscription, note.message(entry), vapid, this.contact());
-          if (status === 404 || status === 410) { delete subs[endpoint]; continue; }
-          if (status < 300 || (status >= 400 && status < 429)) sent[id] = nowMs;
-        } catch (err) {
-          console.log('push failed', String(err));
-        }
+    const held = this.get('held', {});
+    const due = [...notificationsDue(events, nowMs), ...changeNotes(changes, nowMs)];
+    this.pushes = 0;
+    for (const [endpoint, entry] of Object.entries(subs)) {
+      const quiet = isQuiet(entry, nowMs);
+      if (!quiet && held[entry.id]) {
+        const result = await this.send(endpoint, digest(held[entry.id], entry, nowMs));
+        if (result === 'done') delete held[entry.id];
+        if (result === 'gone') continue;
       }
+      for (const note of [...due, previewNote(events, entry, nowMs)]) {
+        if (!note || !wants(entry, note)) continue;
+        const id = `${note.id}|${entry.id}`;
+        if (sent[id]) continue;
+        if (quiet) {
+          (held[entry.id] = held[entry.id] || []).push(...note.items.map((item) => ({ ...item, kind: note.kind })));
+          sent[id] = nowMs;
+          continue;
+        }
+        const result = await this.send(endpoint, note.message(entry));
+        if (result === 'done') sent[id] = nowMs;
+        if (result === 'gone') break;
+      }
+    }
+    const ids = new Set(Object.values(subs).map((entry) => entry.id));
+    for (const id of Object.keys(held)) if (!ids.has(id)) delete held[id];
+  }
+
+  /** 'done' (sent, or refused for good), 'gone' (that phone no longer exists) or 'later'. */
+  async send(endpoint, message) {
+    if (this.pushes >= PER_TICK_PUSHES) return 'later';
+    this.pushes++;
+    const subs = this.get('subs', {});
+    try {
+      const { status } = await sendPush(subs[endpoint].subscription, message, await this.vapid(), this.contact());
+      if (status === 404 || status === 410) {
+        delete subs[endpoint];
+        return 'gone';
+      }
+      return status < 300 || (status >= 400 && status < 429) ? 'done' : 'later';
+    } catch (err) {
+      console.log('push failed', String(err));
+      return 'later';
     }
   }
 
@@ -680,6 +731,7 @@ export class Hub {
         // An older copy of the app does not send these, which must not undo a choice.
         mutedSeries: chosen(body.mutedSeries, SERIES, old?.mutedSeries),
         mutedAlerts: chosen(body.mutedAlerts, ALERTS, old?.mutedAlerts),
+        quiet: quietHours(body.quiet, old?.quiet),
         seenAt: today,
         testedAt: old?.testedAt || 0
       };

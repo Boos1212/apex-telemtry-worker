@@ -57,6 +57,41 @@ export function zonedToUtc({ year, month, day, hour, minute }, zone) {
   return wall - offset(wall - offset(wall));
 }
 
+/** Every round on the calendar page: { round, place, date }. The event pages leave some races out. */
+export function parseRounds(html) {
+  const rounds = new Map();
+  for (const [, place, round, day, name, year] of html.matchAll(/<h3[^>]*>([^<]+)<\/h3>(?:(?!<h3)[\s\S])*?>\s*R(\d{1,2})\s*[^\w<]{1,8}\s*(\d{1,2})\s+([A-Za-z]+)\s+(\d{4})\s*</g)) {
+    const month = MONTHS.indexOf(name.slice(0, 3).toLowerCase());
+    if (month < 0) continue;
+    const date = new Date(Date.UTC(Number(year), month, Number(day))).toISOString().slice(0, 10);
+    const key = seasonRound(round, date);
+    if (!rounds.has(key)) rounds.set(key, { round: String(Number(round)), place: plain(place), date });
+  }
+  return rounds;
+}
+
+/** Seasons start in December and are named for the next year. */
+const seasonRound = (round, iso) => `${Number(iso.slice(0, 4)) + (Number(iso.slice(5, 7)) > 10 ? 1 : 0)}|${Number(round)}`;
+
+/** Races on the calendar that no event page has a time for: the day is known, the time is not. */
+export function untimedRaces(rounds, pageEvents) {
+  const timed = new Set(pageEvents.filter((e) => e.sessionType === 'race').map((e) => seasonRound(e.roundNumber, e.startIso)));
+  return Object.entries(rounds).filter(([key]) => !timed.has(key)).map(([key, r]) => {
+    const startIso = `${r.date}T12:00:00.000Z`;
+    const near = pageEvents.find((e) => Math.abs(Date.parse(e.startIso) - Date.parse(startIso)) < 3 * DAY);
+    const title = near?.title || `${r.place} E Prix`; // the same name as the rest of its weekend
+    return {
+      id: `fiae-round-${key.replace('|', '-')}-race`,
+      series: 'Formula E', season: Number(key.slice(0, 4)), title, rawTitle: title,
+      session: 'Race', sessionLabel: 'Race', sessionType: 'race',
+      circuit: '', venueName: '', city: '', country: '',
+      roundNumber: r.round, durationMin: 60, statusOverride: null, resultSummary: null, timeTbc: true, startIso,
+      highlightUrl: 'https://www.youtube.com/results?search_query=' +
+        encodeURIComponent(`Formula E ${title} Race ${r.date.slice(0, 4)} highlights`)
+    };
+  });
+}
+
 const placeOf = (slug) => slug.replace(/20\d\d|e-?prix/g, ' ').replace(/-+/g, ' ').trim();
 const flat = (s) => String(s).normalize('NFD').replace(/[^a-z]/gi, '').toLowerCase();
 

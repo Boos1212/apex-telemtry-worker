@@ -284,6 +284,52 @@ export function parseSportsDb(data, series) {
   return out;
 }
 
+const wordCase = (s) => String(s || '').trim().toLowerCase()
+  .replace(/(^|[\s-])(\p{L})/gu, (m, gap, letter) => gap + letter.toUpperCase())
+  .replace(/ (Of|The|And) (?=\S)/g, (m) => m.toLowerCase()).replace(/ (Of|The|And) (?=\S)/g, (m) => m.toLowerCase());
+
+/**
+ * MotoGP's own calendar. Every Grand Prix is listed for the whole year; its sessions
+ * appear once the timetable is out. Until then only the race day is known.
+ */
+export function parseMotoGp(data) {
+  const out = [];
+  for (const gp of Array.isArray(data) ? data : []) {
+    if (gp?.kind !== 'GP' || !gp.date_end || !gp.name) continue;
+    const place = gp.circuit || {};
+    const title = wordCase(gp.name);
+    const base = {
+      series: 'MotoGP', season: Number(gp.date_end.slice(0, 4)), title, rawTitle: title,
+      circuit: [place.name, place.city, place.country].filter(Boolean).join(', '),
+      venueName: place.name || '', city: place.city || '', country: place.country || '',
+      statusOverride: null, resultSummary: null
+    };
+    const add = (code, label, ms, minutes, timeTbc) => {
+      if (Number.isNaN(ms)) return;
+      out.push(makeEvent({ ...base, id: `motogp-${gp.id}-${code}`, sessionLabel: label, sessionType: code.replace(/^practice.*/, 'practice'), durationMin: minutes, timeTbc, ms }));
+    };
+
+    const own = (gp.broadcasts || []).filter((b) => b.type === 'SESSION' && b.category?.acronym === 'MGP');
+    const at = (b, key) => parseUtc(String(b[key] || '').replace(/([+-]\d\d)(\d\d)$/, '$1:$2'));
+    const seen = new Set();
+    let race = false;
+    for (const b of own) {
+      const meta = sessionMeta(b.name, 'MotoGP', title);
+      if (meta.code === 'race') race = true;
+      const code = meta.code === 'practice' ? `practice${b.shortname}` : meta.code;
+      if (seen.has(code)) continue;
+      seen.add(code);
+      // Qualifying 1 and 2 are one session here, from the start of the first to the end of the second.
+      const last = own.filter((x) => sessionMeta(x.name, 'MotoGP', title).code === meta.code && meta.code === 'quali').pop() || b;
+      const start = at(b, 'date_start');
+      const length = Math.round((at(last, 'date_end') - start) / MINUTE);
+      add(code, meta.label, start, length > 0 ? length : meta.minutes, false);
+    }
+    if (!race) add('race', 'Race', parseUtc(gp.date_end.slice(0, 10) + 'T12:00:00'), 120, true);
+  }
+  return out;
+}
+
 /** Returns null when the response holds no standings yet (for example in January). */
 export function parseStandings(data, key, nameOf, teamOf) {
   const table = data?.MRData?.StandingsTable;
@@ -389,7 +435,10 @@ const VENUES = [
   ['aragon', /arag[oó]n/],
   ['misano', /misano/],
   ['balatonpark', /balaton/],
-  ['goiania', /goi[aâ]nia/],
+  ['goiania', /goi[aâ]nia|ayrton senna/],
+  ['buenosaires', /buenos aires|juan g[aá]lvez/],
+  ['adelaide', /adelaide/],
+  ['brandshatch', /brands hatch/],
   ['termas', /termas/],
   ['saopauloe', /anhembi/],
   ['tokyo', /tokyo/],
@@ -430,7 +479,9 @@ function findVenue(text, ev) {
     .replace(/[^a-z0-9]/g, '') || text;
 }
 
-const PROVIDER_PRIORITY = { jolpica: 0, nascar: 1, espn: 2, fiae: 3, sdb: 4 };
+/** Series that never run two races, or two sprints, on one day. */
+const ONE_A_DAY = new Set(['MotoGP', 'Formula E']);
+const PROVIDER_PRIORITY = { jolpica: 0, nascar: 1, espn: 2, fiae: 3, motogp: 3, sdb: 4 };
 const providerOf = (ev) => String(ev.id).split('-')[0];
 
 /**
@@ -457,8 +508,10 @@ export function dedupe(events) {
     const start = Date.parse(ev.startIso);
     const venue = venueKey(ev);
 
-    const match = group.find((kept) => {
+    // The nearest one, so the second race of a double-header is not taken for the first.
+    const match = group.filter((kept) => {
       if (kept.providers.has(provider)) return false;
+      if (ONE_A_DAY.has(ev.series) && (kept.ev.timeTbc || ev.timeTbc) && kept.ev.startIso.slice(0, 10) === ev.startIso.slice(0, 10)) return true;
       const gap = Math.abs(kept.start - start);
       if (kept.venue === venue) return gap <= 30 * HOUR;
       // A US race with no venue in one source and no time in another: the day settles it.
@@ -466,7 +519,7 @@ export function dedupe(events) {
         return easternDate(kept.start) === easternDate(start);
       }
       return gap <= 30 * MINUTE;
-    });
+    }).sort((a, b) => Math.abs(a.start - start) - Math.abs(b.start - start))[0];
 
     if (!match) {
       group.push({ ev: { ...ev }, start, venue, providers: new Set([provider]) });
@@ -577,6 +630,9 @@ export const VENUE_COORDS = {
   misano: [43.962, 12.684],
   balatonpark: [47.01, 18.19],
   goiania: [-16.72, -49.19],
+  buenosaires: [-34.694, -58.459],
+  adelaide: [-34.93, 138.62],
+  brandshatch: [51.357, 0.263],
   termas: [-27.493, -64.86],
   saopauloe: [-23.516, -46.634],
   tokyo: [35.63, 139.796],
