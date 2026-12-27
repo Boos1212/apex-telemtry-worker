@@ -57,6 +57,7 @@ export function buildJobs(year, nowMs) {
   });
   const season = (series, y, optional) => {
     const [league, key] = LEAGUES[series];
+    if (jobs.some((j) => j.id === `${key}:${y}`)) return;
     // Formula E labels seasons "2026-2027".
     const s = series === 'Formula E' ? `${y - 1}-${y}` : String(y);
     sdb(`${key}:${y}`, key, series, `${SDB}/eventsseason.php?id=${league}&s=${s}`, false, optional);
@@ -68,6 +69,7 @@ export function buildJobs(year, nowMs) {
   nascar(year, FAST);
   f1Tables(year, FAST);
 
+  if (new Date(nowMs).getUTCMonth() >= 10) season('Formula E', year + 1, false);
   for (const series of Object.keys(LEAGUES)) season(series, year, false);
   for (const [series, [league, nextKey, pastKey]] of Object.entries(LEAGUES)) {
     if (!pastKey) continue;

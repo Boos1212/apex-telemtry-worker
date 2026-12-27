@@ -6,19 +6,22 @@ const SESSION_NAME = { quali: 'Qualifying', sprint: 'Sprint', sq: 'Sprint Qualif
 
 /** US services that carry a session live, among the ones the app lets you pick. */
 export function servicesFor(ev) {
+  const live = 'Hulu + Live TV'; // includes the ESPN, FOX, NBC, USA and TNT channels
   if (ev.series === 'F1') return ['Apple TV'];
-  if (ev.series === 'Formula E') return ['Disney+', 'ESPN'];
-  if (ev.series === 'MotoGP') return ['ESPN'];
+  if (ev.series === 'Formula E') return ['Disney+', 'ESPN', live];
+  if (ev.series === 'MotoGP') return ['ESPN', live];
   if (ev.series === 'IMSA') return ['Peacock'];
   if (ev.series === 'WEC') return ['HBO Max'];
   if (ev.series === 'WRC') return ['Rally.TV'];
-  if (ev.series === 'IndyCar') return ['FOX'];
+  if (ev.series === 'IndyCar') return ['FOX', live];
   // NASCAR differs race by race, so only the broadcaster in the feed counts.
   const b = String(ev.broadcaster || '');
-  return [
+  const names = [
     [/prime|amazon/i, 'Prime Video'], [/tnt|trutv|hbo|max/i, 'HBO Max'],
     [/\bnbc\b|usa|peacock/i, 'Peacock'], [/fox|fs1/i, 'FOX']
   ].filter(([pattern]) => pattern.test(b)).map(([, name]) => name);
+  if (/fox|fs1|\bnbc\b|usa|tnt|trutv/i.test(b)) names.push(live);
+  return names;
 }
 
 export function eventName(ev) {
