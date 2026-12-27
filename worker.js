@@ -4,8 +4,14 @@
  */
 export { Hub } from './hub.js';
 
+/**
+ * Where the app is served from. If it ever moves, change this too or it cannot load.
+ * Not exported: Cloudflare only accepts handlers and classes as exports of this file.
+ */
+const APP_ORIGIN = 'https://boos1212.github.io';
+
 const CORS = {
-  'Access-Control-Allow-Origin': '*',
+  'Access-Control-Allow-Origin': APP_ORIGIN, // no other website may read the feed
   'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
   'Access-Control-Allow-Headers': 'Content-Type, X-Force-Upstream, X-Reset-Apis, X-Apex-Key',
   'Cache-Control': 'no-store'
@@ -22,6 +28,10 @@ export default {
 
   async fetch(request, env) {
     if (request.method === 'OPTIONS') return new Response(null, { status: 204, headers: CORS });
+    // Browsers always name the page a POST comes from, and a page cannot fake it.
+    if (request.method === 'POST' && request.headers.get('Origin') !== APP_ORIGIN) {
+      return new Response('{"ok":false,"error":"Not allowed"}', { status: 403, headers: { ...CORS, 'Content-Type': 'application/json' } });
+    }
     const url = new URL(request.url);
     const isFeed = url.pathname === '/feed/all-series' || url.pathname === '/';
     if (Number(request.headers.get('Content-Length') || 0) > 4096) {

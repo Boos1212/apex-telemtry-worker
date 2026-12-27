@@ -62,6 +62,16 @@ export function isPushEndpoint(endpoint) {
   }
 }
 
+/** True for keys shaped like a browser makes them: an uncompressed P-256 point and 16 random bytes. */
+export function validPushKeys(keys) {
+  try {
+    const point = unb64url(keys.p256dh);
+    return point.length === 65 && point[0] === 4 && unb64url(keys.auth).length === 16;
+  } catch {
+    return false;
+  }
+}
+
 export async function sendPush(subscription, message, vapid, contact) {
   const res = await fetch(subscription.endpoint, {
     method: 'POST',

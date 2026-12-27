@@ -9,7 +9,7 @@ import { FE_CALENDAR, pageUrl, parseEventLinks, parseSchedule, zoneLookup, feEve
 import {
   resultRequest, winnersUrl, parseWinners, pitStopsUrl, parsePitStops, OPENF1
 } from './details.js';
-import { createVapidKeys, sendPush, isPushEndpoint } from './push.js';
+import { createVapidKeys, sendPush, isPushEndpoint, validPushKeys } from './push.js';
 import { ALERTS, notificationsDue, wants } from './notify.js';
 
 export const SCHEMA = 5;
@@ -24,6 +24,7 @@ const LIVE_EVERY = 55 * 1000;
 const RESULT_EVERY = 115 * 1000;
 const WEATHER_EVERY = 10 * MINUTE - 10 * 1000;
 const MAX_SUBSCRIBERS = 10;
+const UNUSED_AFTER = 30 * DAY; // a phone checks in each time the app opens
 const TIMED = new Set(['race', 'quali', 'sprint', 'sq']);
 
 const startOf = (ev) => Date.parse(ev.startIso);
@@ -550,6 +551,8 @@ export class Hub {
     const drop = (object, age, stamp) => {
       for (const [k, v] of Object.entries(object)) if (nowMs - stamp(v) > age) delete object[k];
     };
+    // Sign-ups from before check-ins were noted start counting now.
+    for (const entry of Object.values(this.get('subs', {}))) entry.seenAt ??= Math.floor(nowMs / DAY) * DAY;
     drop(this.get('tasks', {}), 4 * DAY, (v) => v.at);
     drop(this.get('sent', {}), 7 * DAY, (v) => v);
     drop(this.get('weather', {}), DAY, (v) => v.updatedAt);
@@ -653,7 +656,7 @@ export class Hub {
     }
     const subscription = body?.subscription;
     const endpoint = subscription?.endpoint;
-    if (!isPushEndpoint(endpoint) || !subscription.keys?.p256dh || !subscription.keys?.auth) {
+    if (!isPushEndpoint(endpoint) || !validPushKeys(subscription.keys)) {
       return json({ ok: false, error: 'Not a push subscription' }, 400);
     }
     const subs = this.get('subs', {});
@@ -661,8 +664,12 @@ export class Hub {
     if (path === '/push/unsubscribe') {
       delete subs[endpoint];
     } else {
+      const today = Math.floor(Date.now() / DAY) * DAY; // whole days, so opening the app often saves nothing extra
       if (!subs[endpoint] && Object.keys(subs).length >= MAX_SUBSCRIBERS) {
-        return json({ ok: false, error: 'Subscriber limit reached' }, 429);
+        // Full: the place of the phone unused the longest is given away, never one still in use.
+        const [oldest, entry] = Object.entries(subs).sort((a, b) => (a[1].seenAt ?? today) - (b[1].seenAt ?? today))[0];
+        if (today - (entry.seenAt ?? today) < UNUSED_AFTER) return json({ ok: false, error: 'Subscriber limit reached' }, 429);
+        delete subs[oldest];
       }
       const old = subs[endpoint];
       subs[endpoint] = {
@@ -673,6 +680,7 @@ export class Hub {
         // An older copy of the app does not send these, which must not undo a choice.
         mutedSeries: chosen(body.mutedSeries, SERIES, old?.mutedSeries),
         mutedAlerts: chosen(body.mutedAlerts, ALERTS, old?.mutedAlerts),
+        seenAt: today,
         testedAt: old?.testedAt || 0
       };
       if (path === '/push/test') {
