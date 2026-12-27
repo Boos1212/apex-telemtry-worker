@@ -2,6 +2,8 @@
 import { MINUTE, HOUR, venueKey } from './sources.js';
 
 const WANTED = new Set(['race', 'quali', 'sprint', 'sq']);
+/** The alerts a subscriber can switch off, one per message below. */
+export const ALERTS = ['day', 'hour', 'start', 'results'];
 const SESSION_NAME = { quali: 'Qualifying', sprint: 'Sprint', sq: 'Sprint Qualifying' };
 
 /** US services that carry a session live, among the ones the app lets you pick. */
@@ -35,6 +37,11 @@ function clock(ms, timeZone) {
   }).format(ms);
 }
 
+/** False when this subscriber switched off the series or this kind of alert. */
+export function wants(entry, note) {
+  return !entry.mutedSeries?.includes(note.series) && !entry.mutedAlerts?.includes(note.kind);
+}
+
 export function notificationsDue(events, nowMs) {
   const due = [];
   for (const ev of events) {
@@ -45,6 +52,8 @@ export function notificationsDue(events, nowMs) {
     const name = `${ev.series} ${eventName(ev)}`;
     const add = (kind, text) => due.push({
       id: `${ev.series}|${ev.sessionType}|${ev.startIso.slice(0, 10)}|${venueKey(ev)}|${kind}`,
+      series: ev.series,
+      kind,
       message: (entry) => ({
         title: kind === 'results' ? 'Results are in' : ev.series,
         body: text(entry),

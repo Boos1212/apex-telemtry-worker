@@ -10,7 +10,7 @@ import {
   resultRequest, winnersUrl, parseWinners, pitStopsUrl, parsePitStops, OPENF1
 } from './details.js';
 import { createVapidKeys, sendPush, isPushEndpoint } from './push.js';
-import { notificationsDue } from './notify.js';
+import { ALERTS, notificationsDue, wants } from './notify.js';
 
 export const SCHEMA = 5;
 
@@ -529,7 +529,7 @@ export class Hub {
     for (const note of due) {
       for (const [endpoint, entry] of Object.entries(subs)) {
         const id = `${note.id}|${entry.id}`;
-        if (sent[id] || pushes >= PER_TICK_PUSHES) continue;
+        if (sent[id] || !wants(entry, note) || pushes >= PER_TICK_PUSHES) continue;
         pushes++;
         try {
           const { status } = await sendPush(entry.subscription, note.message(entry), vapid, this.contact());
@@ -670,6 +670,9 @@ export class Hub {
         subscription: { endpoint, keys: { p256dh: subscription.keys.p256dh, auth: subscription.keys.auth } },
         timeZone: validZone(body.timeZone),
         services: Array.isArray(body.services) ? body.services.slice(0, 12).map((s) => String(s).slice(0, 30)) : [],
+        // An older copy of the app does not send these, which must not undo a choice.
+        mutedSeries: chosen(body.mutedSeries, SERIES, old?.mutedSeries),
+        mutedAlerts: chosen(body.mutedAlerts, ALERTS, old?.mutedAlerts),
         testedAt: old?.testedAt || 0
       };
       if (path === '/push/test') {
@@ -686,6 +689,9 @@ export class Hub {
     return json({ ok: true });
   }
 }
+
+/** The known names in a list the app sent, or what was saved before if it sent none. */
+const chosen = (list, known, before) => (Array.isArray(list) ? known.filter((k) => list.includes(k)) : before || []);
 
 function validZone(zone) {
   try {
