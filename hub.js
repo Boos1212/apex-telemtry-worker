@@ -412,7 +412,7 @@ export class Hub {
     if (!response) return;
     meta.hosts.formulae = nowMs;
     const page = response.ok && parseSchedule(response.data);
-    if (!page?.sessions.length) {
+    if (!page?.sessions?.length) { // `page` is false when the request failed
       state.pages[slug] = { at: nowMs, event: state.pages[slug]?.event || false, failed: !response.ok };
       return;
     }

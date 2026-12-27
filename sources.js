@@ -55,6 +55,22 @@ function parseDateAndTime(date, time) {
   return { ms: parseUtc(date + 'T' + (known ? t : '12:00:00')), timeTbc: !known };
 }
 
+/** US series whose dates belong to the Eastern calendar day. */
+const US_SERIES = new Set(['NASCAR', 'IndyCar']);
+const easternClock = new Intl.DateTimeFormat('en-CA', {
+  timeZone: 'America/New_York', hourCycle: 'h23',
+  year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit'
+});
+
+/** Date and time of day in US Eastern time, e.g. { date: '2027-02-28', time: '00:00' }. */
+function eastern(ms) {
+  const p = Object.fromEntries(easternClock.formatToParts(new Date(ms)).map((x) => [x.type, x.value]));
+  return { date: `${p.year}-${p.month}-${p.day}`, time: `${p.hour}:${p.minute}` };
+}
+
+/** The day a US session is on. An unknown time sits at midday UTC, which is the same Eastern date. */
+const easternDate = (ms) => eastern(ms).date;
+
 function highlightSearchUrl(series, title, label, ms) {
   const query = [series, title, label, new Date(ms).getUTCFullYear(), 'highlights'].join(' ');
   return 'https://www.youtube.com/results?search_query=' + encodeURIComponent(query);
@@ -133,7 +149,7 @@ export function parseEspn(data, series) {
     const competitions = event.competitions?.length ? event.competitions : [{}];
 
     for (const [j, comp] of competitions.entries()) {
-      const ms = parseUtc(comp.date || event.date);
+      let ms = parseUtc(comp.date || event.date);
       if (Number.isNaN(ms)) continue;
 
       const venue = comp.venue || event.circuit || {};
@@ -146,6 +162,14 @@ export function parseEspn(data, series) {
       const status = comp.status?.type || event.status?.type || {};
       const completed = Boolean(status.completed);
       const inProgress = status.state === 'in';
+
+      // ESPN lists US races at midnight Eastern until a start time is announced, and still
+      // calls that time valid. F1 is left alone: its sessions can really start then.
+      let timeTbc = false;
+      if (US_SERIES.has(series) && !completed && !inProgress) {
+        const at = eastern(ms);
+        if (at.time === '00:00') ({ ms, timeTbc } = parseDateAndTime(at.date, ''));
+      }
 
       // Before a session starts, "competitors" is an entry list, not a result.
       let fullResults = null;
@@ -182,6 +206,7 @@ export function parseEspn(data, series) {
         resultSummary: fullResults
           ? fullResults.slice(0, 3).map((r) => `${r.pos}. ${r.driver}`).join(' • ')
           : null,
+        timeTbc,
         ms
       }));
     }
@@ -316,7 +341,7 @@ const VENUES = [
   ['phoenix', /phoenix/],
   ['valencia', /valencia|ricardo tormo/],
   ['jeddah', /corniche/],
-  ['atlanta', /atlanta motor|echopark speedway/],
+  ['atlanta', /atlanta motor|echopark speedway|cup series at atlanta/],
   ['talladega', /talladega/],
   ['bristol', /bristol/],
   ['martinsville', /martinsville/],
@@ -324,7 +349,7 @@ const VENUES = [
   ['dover', /dover/],
   ['kansas', /kansas speedway|kansas/],
   ['charlotte', /charlotte/],
-  ['texas', /texas motor/],
+  ['texas', /texas motor|cup series at texas/],
   ['michigan', /michigan/],
   ['pocono', /pocono/],
   ['nashville', /nashville/],
@@ -436,6 +461,10 @@ export function dedupe(events) {
       if (kept.providers.has(provider)) return false;
       const gap = Math.abs(kept.start - start);
       if (kept.venue === venue) return gap <= 30 * HOUR;
+      // A US race with no venue in one source and no time in another: the day settles it.
+      if (US_SERIES.has(ev.series) && (kept.ev.timeTbc || ev.timeTbc) && (!kept.ev.venueName || !ev.venueName)) {
+        return easternDate(kept.start) === easternDate(start);
+      }
       return gap <= 30 * MINUTE;
     });
 
