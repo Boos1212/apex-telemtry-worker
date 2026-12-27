@@ -27,7 +27,7 @@ export function sessionMeta(label, series, title) {
   if (/practice\s*1\b|\bfp1\b/.test(s)) return { code: 'fp1', label: 'Practice 1', minutes: 60 };
   if (/practice\s*2\b|\bfp2\b/.test(s)) return { code: 'fp2', label: 'Practice 2', minutes: 60 };
   if (/practice\s*3\b|\bfp3\b/.test(s)) return { code: 'fp3', label: 'Practice 3', minutes: 60 };
-  if (/practice|warm-?up|shakedown|\bprologue\b|\btest(ing)?\b/.test(s)) return { code: 'practice', label: 'Practice', minutes: 60 };
+  if (/practice|warm-?up|shakedown|\bprologue\b|\btest(ing)?\b|\broar before\b/.test(s)) return { code: 'practice', label: 'Practice', minutes: 60 };
   if (/sprint\s*(qualifying|shootout|qual)|^\s*(ss|sq)\s*$/.test(s)) return { code: 'sq', label: 'Sprint Qualifying', minutes: 45 };
   if (/\bsprint\b|^\s*sr\s*$/.test(s)) return { code: 'sprint', label: 'Sprint Race', minutes: 60 };
   if (/qualifying|\bquali?\b|\bpole\b|shootout|\bq[123]\b/.test(s)) return { code: 'quali', label: 'Qualifying', minutes: 60 };
