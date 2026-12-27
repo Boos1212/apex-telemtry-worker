@@ -5,6 +5,7 @@
 import { MINUTE, HOUR, DAY, dedupe, venueKey, coordsFor } from './sources.js';
 import { SERIES, buildJobs } from './jobs.js';
 import { STANDINGS_SERIES, standingsTitles, standingsUrl, parseWikiStandings } from './standings.js';
+import { FE_CALENDAR, pageUrl, parseEventLinks, parseSchedule, zoneLookup, feEvents, nextPage } from './formulae.js';
 import {
   resultRequest, winnersUrl, parseWinners, pitStopsUrl, parsePitStops, OPENF1
 } from './details.js';
@@ -91,7 +92,7 @@ export class Hub {
 
   /* ------------------------------------------------------------ Upstream */
 
-  async fetchJson(url) {
+  async fetchJson(url, html = false) {
     const meta = this.meta();
     if (this.tickCalls >= PER_TICK_CALLS || meta.day.calls >= DAILY.calls || meta.day.writes >= DAILY.writes) return null;
     this.tickCalls++;
@@ -100,10 +101,11 @@ export class Hub {
     try {
       const res = await fetch(url, {
         signal: AbortSignal.timeout(8000),
-        headers: { Accept: 'application/json', 'User-Agent': 'ApexTelemetry/5 (personal motorsport tracker)' }
+        headers: { Accept: html ? 'text/html' : 'application/json', 'User-Agent': 'ApexTelemetry/5 (personal motorsport tracker)' }
       });
       if (!res.ok) return { ok: false, status: res.status, error: `HTTP ${res.status}` };
       const text = (await res.text()).trim();
+      if (html && text) return { ok: true, status: res.status, data: text };
       if (!text || text.startsWith('<')) return { ok: false, status: 502, error: 'Empty or HTML reply' };
       return { ok: true, status: res.status, data: JSON.parse(text) };
     } catch (err) {
@@ -198,6 +200,7 @@ export class Hub {
       await this.runBackfill(events, nowMs);
       await this.runExtras(events, nowMs);
       await this.runStandings(nowMs);
+      await this.runFormulaE(nowMs);
       await this.runBackground(nowMs);
       await this.runNotifications(nowMs);
       this.prune(nowMs);
@@ -367,6 +370,9 @@ export class Hub {
     if (!response) return;
     meta.hosts.wikipedia = nowMs;
     const table = response.ok && parseWikiStandings(response.data);
+    const failed = this.get('standingsErrors', {});
+    if (table) delete failed[series];
+    else if (!response.ok) failed[series] = response.error;
     if (table) {
       this.data.set(`table:${series}`, {
         ...table,
@@ -379,7 +385,56 @@ export class Hub {
     // A missing or table-less page means: try the next candidate title, then wait.
     const more = !table && response.ok && n + 1 < titles.length;
     progress[series] = more ? n + 1 : 0;
-    if (!more) checked[series] = nowMs;
+    // A failed request is retried in 30 minutes, not in six hours.
+    if (!more) checked[series] = response.ok ? nowMs : nowMs - 6 * HOUR + 30 * MINUTE;
+  }
+
+  /** Formula E session times from the organisers, one page per tick at most. */
+  async runFormulaE(nowMs) {
+    const meta = this.meta(nowMs);
+    if (nowMs - (meta.hosts.formulae || 0) < HOST_GAP) return;
+    const state = this.get('fiae', { at: 0, slugs: [], pages: {}, zones: {}, error: null });
+
+    if (nowMs - state.at >= DAY) {
+      const response = await this.fetchJson(FE_CALENDAR, true);
+      if (!response) return;
+      meta.hosts.formulae = nowMs;
+      const slugs = response.ok ? parseEventLinks(response.data) : [];
+      state.error = slugs.length ? null : `calendar: ${response.error || 'no event links found'}`;
+      if (slugs.length) state.slugs = slugs;
+      state.at = slugs.length ? nowMs : nowMs - DAY + HOUR;
+      return;
+    }
+
+    const slug = nextPage(state.slugs, state.pages, nowMs);
+    if (!slug) return;
+    const response = await this.fetchJson(pageUrl(slug), true);
+    if (!response) return;
+    meta.hosts.formulae = nowMs;
+    const page = response.ok && parseSchedule(response.data);
+    if (!page?.sessions.length) {
+      state.pages[slug] = { at: nowMs, event: state.pages[slug]?.event || false, failed: !response.ok };
+      return;
+    }
+    let zone = state.zones[slug];
+    if (!zone) {
+      const lookup = zoneLookup(slug, page.title);
+      const found = await this.fetchJson(lookup.url);
+      zone = found?.ok ? lookup.zone(found.data) : null;
+      if (!zone) { // without a time zone the times cannot be trusted
+        state.pages[slug] = { at: nowMs, event: true, failed: true };
+        state.error = `no time zone for ${slug}`;
+        return;
+      }
+      state.zones[slug] = zone;
+    }
+    state.pages[slug] = { at: nowMs, event: true };
+    state.error = null;
+    const next = feEvents(slug, page, zone);
+    if (JSON.stringify(this.data.get(`src:fiae:${slug}`)?.events) !== JSON.stringify(next)) {
+      this.data.set(`src:fiae:${slug}`, { health: 'formulaE', series: 'Formula E', events: next });
+      this.events = null;
+    }
   }
 
   /** Schedules and the rest: the most overdue job for each host, two minutes apart. */
@@ -502,6 +557,14 @@ export class Hub {
 
   /* --------------------------------------------------------------- Feed */
 
+  /** Shown in the app's debug log, so a quiet failure can be seen. */
+  problems() {
+    const list = Object.entries(this.get('standingsErrors', {})).map(([k, v]) => `${k} standings: ${v}`);
+    const fe = this.get('fiae', null);
+    if (fe?.error) list.push(`Formula E site: ${fe.error}`);
+    return list.join('; ') || null;
+  }
+
   feed() {
     const nowMs = Date.now();
     const meta = this.meta(nowMs);
@@ -540,6 +603,7 @@ export class Hub {
       standings,
       health,
       storage: 'durable',
+      note: this.problems(),
       usageToday: { ...meta.day, callLimit: DAILY.calls, writeLimit: DAILY.writes }
     };
   }
