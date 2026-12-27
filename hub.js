@@ -13,6 +13,7 @@ import { createVapidKeys, sendPush, isPushEndpoint, validPushKeys } from './push
 import {
   ALERTS, notificationsDue, wants, timeChanges, changeNotes, isQuiet, quietHours, previewNote, digest
 } from './notify.js';
+import { FEEDS, NEWS_EVERY, parseNews, mergeNews } from './news.js';
 
 export const SCHEMA = 5;
 
@@ -207,6 +208,7 @@ export class Hub {
       await this.runFormulaE(nowMs);
       await this.runBackground(nowMs);
       await this.runNotifications(nowMs);
+      await this.runNews(nowMs);
       this.prune(nowMs);
 
       const busy = near.some((e) => nowMs >= startOf(e) - 75 * MINUTE && nowMs <= endOf(e) + 2 * HOUR);
@@ -523,6 +525,35 @@ export class Hub {
     };
   }
 
+  /** Each news site every 30 minutes, one site per run. */
+  async runNews(nowMs) {
+    const checked = this.get('newsChecked', {});
+    const feed = FEEDS.find((f) => nowMs - (checked[f.id]?.at || 0) >= NEWS_EVERY);
+    if (!feed) return;
+    const response = await this.fetchJson(feed.url, true);
+    if (!response) return;
+    const isFeed = response.ok && response.data.includes('<item');
+    checked[feed.id] = { at: nowMs, error: isFeed ? null : response.error || 'not a news feed' };
+    if (isFeed) {
+      const key = `news:${feed.id}`;
+      this.data.set(key, mergeNews(this.data.get(key), parseNews(response.data, feed, nowMs), nowMs));
+    }
+    const failing = FEEDS.filter((f) => checked[f.id]?.error);
+    const { health } = this.meta(nowMs);
+    const now = new Date(nowMs).toISOString();
+    health.news = {
+      ok: !failing.length,
+      status: failing.length ? Number(/\d{3}/.exec(checked[failing[0].id].error)?.[0]) || 502 : 200,
+      error: failing.map((f) => `${f.name}: ${checked[f.id].error}`).join('; ') || null,
+      lastUpstreamCallAt: now,
+      lastSuccessAt: isFeed ? now : health.news?.lastSuccessAt || null
+    };
+  }
+
+  stories() {
+    return FEEDS.flatMap((f) => this.data.get(`news:${f.id}`) || []).sort((a, b) => b.published - a.published);
+  }
+
   /* ------------------------------------------------------- Notifications */
 
   async vapid() {
@@ -632,6 +663,7 @@ export class Hub {
     const f1 = this.get('f1', {});
     counts.jolpicaDrivers = f1.drivers?.rows.length || 0;
     counts.jolpicaConstructors = f1.constructors?.rows.length || 0;
+    counts.news = this.stories().length;
     const health = {};
     for (const [key, entry] of Object.entries(meta.health)) health[key] = { ...entry, count: counts[key] || 0 };
 
@@ -696,6 +728,7 @@ export class Hub {
     }
     if (url.pathname === '/push/key') return json({ publicKey: (await this.vapid()).publicKey });
     if (url.pathname.startsWith('/push/') && request.method === 'POST') return this.push(url.pathname, request, json);
+    if (url.pathname === '/news') return json({ stories: this.stories() });
     if (url.pathname === '/feed/all-series' || url.pathname === '/') return json(this.feed());
     return json({ ok: false, error: 'Not Found' }, 404);
   }

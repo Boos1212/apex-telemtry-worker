@@ -29,10 +29,11 @@ export default {
   async fetch(request, env) {
     if (request.method === 'OPTIONS') return new Response(null, { status: 204, headers: CORS });
     // Browsers always name the page a POST comes from, and a page cannot fake it.
-    if (request.method === 'POST' && request.headers.get('Origin') !== APP_ORIGIN) {
+    // News is whole articles for personal reading in the app, so it is not handed to anything else either.
+    const url = new URL(request.url);
+    if ((request.method === 'POST' || url.pathname === '/news') && request.headers.get('Origin') !== APP_ORIGIN) {
       return new Response('{"ok":false,"error":"Not allowed"}', { status: 403, headers: { ...CORS, 'Content-Type': 'application/json' } });
     }
-    const url = new URL(request.url);
     const isFeed = url.pathname === '/feed/all-series' || url.pathname === '/';
     if (Number(request.headers.get('Content-Length') || 0) > 4096) {
       return new Response('Too large', { status: 413, headers: CORS });
