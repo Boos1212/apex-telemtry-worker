@@ -66,7 +66,7 @@ export function buildJobs(year, nowMs) {
   // A large reply that rarely changes. 2026 was already collected from SportsDB when this was added.
   for (const y of [year, year + 1]) {
     if (y > 2026) add({
-      id: `motogpSchedule:${y}`, health: 'motogpSchedule', series: 'MotoGP', everyMs: 6 * HOUR, optional: y !== year,
+      id: `motogpCalendar:${y}`, health: 'motogpSchedule', series: 'MotoGP', everyMs: 6 * HOUR, optional: y > 2027 && y !== year,
       url: `https://api.motogp.pulselive.com/motogp/v1/events?seasonYear=${y}`, parse: parseMotoGp
     });
   }

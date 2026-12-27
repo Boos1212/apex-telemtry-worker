@@ -22,6 +22,7 @@ export const DAILY = { calls: 8000, writes: 40000 };
 const PER_TICK_CALLS = 20; // the free plan allows 50 outgoing requests per run
 const PER_TICK_PUSHES = 24;
 const HOST_GAP = 2 * MINUTE - 10 * 1000; // background calls to one host
+const SLOWEST_RETRY = 2 * HOUR; // a job read less often than this is retried sooner after a failure
 const LIVE_EVERY = 55 * 1000;
 const RESULT_EVERY = 115 * 1000;
 const WEATHER_EVERY = 10 * MINUTE - 10 * 1000;
@@ -477,6 +478,7 @@ export class Hub {
       if (job.url.includes('thesportsdb')) meta.lastSdbAt = nowMs;
       this.file(job, response, nowMs);
       if (response.status === 429) meta.jobs[job.id] = nowMs - job.everyMs + 10 * MINUTE;
+      else if (!response.ok && job.everyMs > SLOWEST_RETRY) meta.jobs[job.id] = nowMs - job.everyMs + 30 * MINUTE;
     }
   }
 
