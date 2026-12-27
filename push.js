@@ -75,5 +75,6 @@ export async function sendPush(subscription, message, vapid, contact) {
     body: await encrypt(subscription, JSON.stringify(message)),
     signal: AbortSignal.timeout(6000)
   });
-  return res.status;
+  const reason = res.status < 300 ? '' : (await res.text()).replace(/\s+/g, ' ').trim().slice(0, 200);
+  return { status: res.status, reason };
 }
