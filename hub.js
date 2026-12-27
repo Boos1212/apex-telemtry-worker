@@ -405,6 +405,7 @@ export class Hub {
       meta.jobs[job.id] = nowMs;
       if (job.url.includes('thesportsdb')) meta.lastSdbAt = nowMs;
       this.file(job, response, nowMs);
+      if (response.status === 429) meta.jobs[job.id] = nowMs - job.everyMs + 10 * MINUTE;
     }
   }
 
@@ -476,7 +477,7 @@ export class Hub {
         if (sent[id] || pushes >= PER_TICK_PUSHES) continue;
         pushes++;
         try {
-          const status = await sendPush(entry.subscription, note.message(entry), vapid, this.contact());
+          const { status } = await sendPush(entry.subscription, note.message(entry), vapid, this.contact());
           if (status === 404 || status === 410) { delete subs[endpoint]; continue; }
           if (status < 300 || (status >= 400 && status < 429)) sent[id] = nowMs;
         } catch (err) {
@@ -610,11 +611,11 @@ export class Hub {
       if (path === '/push/test') {
         if (Date.now() - subs[endpoint].testedAt < MINUTE) return json({ ok: false, error: 'Wait a minute' }, 429);
         subs[endpoint].testedAt = Date.now();
-        const status = await sendPush(subs[endpoint].subscription,
+        const sent = await sendPush(subs[endpoint].subscription,
           { title: 'Apex Telemetry', body: 'Notifications are working.', tag: 'test' },
           await this.vapid(), this.contact());
         await this.flush();
-        return json({ ok: status < 300, status });
+        return json({ ok: sent.status < 300, ...sent });
       }
     }
     await this.flush();
