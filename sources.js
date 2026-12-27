@@ -405,7 +405,7 @@ function findVenue(text, ev) {
     .replace(/[^a-z0-9]/g, '') || text;
 }
 
-const PROVIDER_PRIORITY = { jolpica: 0, nascar: 1, espn: 2, sdb: 3 };
+const PROVIDER_PRIORITY = { jolpica: 0, nascar: 1, espn: 2, fiae: 3, sdb: 4 };
 const providerOf = (ev) => String(ev.id).split('-')[0];
 
 /**
