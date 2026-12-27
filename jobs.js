@@ -3,6 +3,7 @@ import {
   DAY, HOUR, MINUTE,
   parseJolpicaSchedule, parseEspn, parseNascar, parseSportsDb, parseStandings, parseMotoGp
 } from './sources.js';
+import { standingsUrl } from './standings.js';
 
 export const SERIES = ['F1', 'IndyCar', 'NASCAR', 'MotoGP', 'WEC', 'IMSA', 'WRC', 'Formula E'];
 export const SDB = 'https://www.thesportsdb.com/api/v1/json/123';
@@ -63,11 +64,11 @@ export function buildJobs(year, nowMs) {
     sdb(`${key}:${y}`, key, series, `${SDB}/eventsseason.php?id=${league}&s=${s}`, false, optional);
   };
 
-  // A large reply that rarely changes. 2026 was already collected from SportsDB when this was added.
+  // MotoGP's own site refuses Cloudflare. 2026 was already collected from SportsDB when this was added.
   for (const y of [year, year + 1]) {
     if (y > 2026) add({
-      id: `motogpCalendar:${y}`, health: 'motogpSchedule', series: 'MotoGP', everyMs: 6 * HOUR, optional: y > 2027 && y !== year,
-      url: `https://api.motogp.pulselive.com/motogp/v1/events?seasonYear=${y}`, parse: parseMotoGp
+      id: `motogpWiki:${y}`, health: 'motogpSchedule', series: 'MotoGP', everyMs: 12 * HOUR, optional: y > 2027 && y !== year,
+      url: standingsUrl(`${y} MotoGP World Championship`), parse: (d) => parseMotoGp(d, y)
     });
   }
 

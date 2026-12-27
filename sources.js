@@ -4,6 +4,8 @@ export const MINUTE = 60 * 1000;
 export const HOUR = 60 * MINUTE;
 export const DAY = 24 * HOUR;
 
+import { wikiGrids } from './standings.js';
+
 /* ---------------------------------------------------------------- Helpers */
 
 export function cleanTitle(raw) {
@@ -284,50 +286,32 @@ export function parseSportsDb(data, series) {
   return out;
 }
 
-const wordCase = (s) => String(s || '').trim().toLowerCase()
-  .replace(/(^|[\s-])(\p{L})/gu, (m, gap, letter) => gap + letter.toUpperCase())
-  .replace(/ (Of|The|And) (?=\S)/g, (m) => m.toLowerCase()).replace(/ (Of|The|And) (?=\S)/g, (m) => m.toLowerCase());
-
 /**
- * MotoGP's own calendar. Every Grand Prix is listed for the whole year; its sessions
- * appear once the timetable is out. Until then only the race day is known.
+ * The MotoGP season from Wikipedia's calendar table: every Grand Prix, by race day only.
+ * Start times come from the other sources when they have them.
  */
-export function parseMotoGp(data) {
-  const out = [];
-  for (const gp of Array.isArray(data) ? data : []) {
-    if (gp?.kind !== 'GP' || !gp.date_end || !gp.name) continue;
-    const place = gp.circuit || {};
-    const title = wordCase(gp.name);
-    const base = {
-      series: 'MotoGP', season: Number(gp.date_end.slice(0, 4)), title, rawTitle: title,
-      circuit: [place.name, place.city, place.country].filter(Boolean).join(', '),
-      venueName: place.name || '', city: place.city || '', country: place.country || '',
-      statusOverride: null, resultSummary: null
-    };
-    const add = (code, label, ms, minutes, timeTbc) => {
-      if (Number.isNaN(ms)) return;
-      out.push(makeEvent({ ...base, id: `motogp-${gp.id}-${code}`, sessionLabel: label, sessionType: code.replace(/^practice.*/, 'practice'), durationMin: minutes, timeTbc, ms }));
-    };
-
-    const own = (gp.broadcasts || []).filter((b) => b.type === 'SESSION' && b.category?.acronym === 'MGP');
-    const at = (b, key) => parseUtc(String(b[key] || '').replace(/([+-]\d\d)(\d\d)$/, '$1:$2'));
-    const seen = new Set();
-    let race = false;
-    for (const b of own) {
-      const meta = sessionMeta(b.name, 'MotoGP', title);
-      if (meta.code === 'race') race = true;
-      const code = meta.code === 'practice' ? `practice${b.shortname}` : meta.code;
-      if (seen.has(code)) continue;
-      seen.add(code);
-      // Qualifying 1 and 2 are one session here, from the start of the first to the end of the second.
-      const last = own.filter((x) => sessionMeta(x.name, 'MotoGP', title).code === meta.code && meta.code === 'quali').pop() || b;
-      const start = at(b, 'date_start');
-      const length = Math.round((at(last, 'date_end') - start) / MINUTE);
-      add(code, meta.label, start, length > 0 ? length : meta.minutes, false);
-    }
-    if (!race) add('race', 'Race', parseUtc(gp.date_end.slice(0, 10) + 'T12:00:00'), 120, true);
+export function parseMotoGp(data, year) {
+  const html = data?.parse?.text;
+  if (typeof html !== 'string') return [];
+  for (const grid of wikiGrids(html)) {
+    const at = grid.findIndex((row) => ['Round', 'Date', 'Grand Prix', 'Circuit'].every((name) => row.includes(name)));
+    if (at < 0) continue;
+    const [round, date, name, circuit] = ['Round', 'Date', 'Grand Prix', 'Circuit'].map((title) => grid[at].indexOf(title));
+    return grid.slice(at + 1).flatMap((row) => {
+      const day = /(\d{1,2}) ([A-Z][a-z]+)$/.exec(row[date] || '');
+      const ms = day && Number(row[round]) ? Date.parse(`${day[1]} ${day[2]} ${year} 12:00 UTC`) : NaN;
+      if (Number.isNaN(ms)) return [];
+      const title = row[name].replace(/^.*(?=Grand Prix of )/, '');
+      const [venueName, city = ''] = row[circuit].split(', ');
+      return makeEvent({
+        id: `motogp-${year}-${row[round]}-race`, series: 'MotoGP', season: year, title, rawTitle: row[name],
+        sessionLabel: 'Race', sessionType: 'race', roundNumber: row[round],
+        circuit: row[circuit], venueName, city, country: '', durationMin: 120,
+        statusOverride: null, resultSummary: null, timeTbc: true, ms
+      });
+    });
   }
-  return out;
+  return [];
 }
 
 /** Returns null when the response holds no standings yet (for example in January). */

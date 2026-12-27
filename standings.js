@@ -83,6 +83,9 @@ function toGrid(tableHtml) {
   return grid;
 }
 
+/** Every table on a page as rows of text. */
+export const wikiGrids = (html) => splitTables(html).map((table) => toGrid(table.own));
+
 function readTable(table) {
   const grid = toGrid(table.own);
   const headerAt = grid.findIndex((row) => row.some((v) => /^pos\.?$/i.test(v)));
