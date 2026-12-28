@@ -35,7 +35,7 @@ export default {
       return new Response('{"ok":false,"error":"Not allowed"}', { status: 403, headers: { ...CORS, 'Content-Type': 'application/json' } });
     }
     const isFeed = url.pathname === '/feed/all-series' || url.pathname === '/';
-    if (Number(request.headers.get('Content-Length') || 0) > 4096) {
+    if (Number(request.headers.get('Content-Length') || 0) > 8192) { // sixty followed names fit
       return new Response('Too large', { status: 413, headers: CORS });
     }
     try {

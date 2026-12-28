@@ -13,7 +13,8 @@ import { createVapidKeys, sendPush, isPushEndpoint, validPushKeys } from './push
 import {
   ALERTS, notificationsDue, wants, timeChanges, changeNotes, isQuiet, quietHours, previewNote, digest
 } from './notify.js';
-import { FEEDS, NEWS_EVERY, parseNews, mergeNews } from './news.js';
+import { FEEDS, NEWS_EVERY, parseNews, mergeNews, storyNote } from './news.js';
+import { CHANNELS, LOOK_FOR, channelUrl, parseVideos, findVideo, linkedVideo, kindOf, playsInApp } from './highlights.js';
 
 export const SCHEMA = 5;
 
@@ -27,6 +28,8 @@ const SLOWEST_RETRY = 2 * HOUR; // a job read less often than this is retried so
 const LIVE_EVERY = 55 * 1000;
 const RESULT_EVERY = 115 * 1000;
 const WEATHER_EVERY = 10 * MINUTE - 10 * 1000;
+const CHANNEL_EVERY = 20 * MINUTE;
+const MAX_FANS = 60;
 const MAX_SUBSCRIBERS = 10;
 const UNUSED_AFTER = 30 * DAY; // a phone checks in each time the app opens
 const TIMED = new Set(['race', 'quali', 'sprint', 'sq']);
@@ -152,6 +155,7 @@ export class Hub {
   fullEvents() {
     const weather = this.get('weather', {});
     const winners = this.get('winners', {});
+    const videos = this.get('videos', {});
     return this.baseEvents().map((ev) => {
       const key = eventKey(ev);
       const found = this.data.get(`x:${key}`);
@@ -173,6 +177,7 @@ export class Hub {
         if (hours.length) out.weather = { updatedAt: forecast.updatedAt, hours };
       }
       if (ev.circuitId && winners[ev.circuitId]) out.pastWinners = winners[ev.circuitId].list;
+      if (videos[key]?.id) out.video = { id: videos[key].id, inApp: videos[key].inApp };
       return out;
     });
   }
@@ -209,6 +214,8 @@ export class Hub {
       await this.runBackground(nowMs);
       await this.runNotifications(nowMs);
       await this.runNews(nowMs);
+      await this.runHighlights(events, nowMs);
+      await this.runRatings(events, nowMs);
       this.prune(nowMs);
 
       const busy = near.some((e) => nowMs >= startOf(e) - 75 * MINUTE && nowMs <= endOf(e) + 2 * HOUR);
@@ -550,6 +557,80 @@ export class Hub {
     };
   }
 
+  /** Official highlights: one channel or one linked video per run, only while a session still lacks its video. */
+  async runHighlights(events, nowMs) {
+    const meta = this.meta(nowMs);
+    if (nowMs - (meta.hosts.youtube || 0) < HOST_GAP) return;
+    const videos = this.get('videos', {});
+    const read = this.get('channelsRead', {});
+    const waiting = events.filter((e) => CHANNELS[e.series] && TIMED.has(e.sessionType) && startOf(e) < nowMs && !videos[eventKey(e)]?.id);
+    const series = [...new Set(waiting.filter((e) => nowMs < endOf(e) + LOOK_FOR && (e.series === 'WRC' || nowMs > endOf(e))).map((e) => e.series))]
+      .filter((s) => nowMs - (read[s] || 0) >= CHANNEL_EVERY).sort((a, b) => (read[a] || 0) - (read[b] || 0))[0];
+
+    if (series) {
+      const response = await this.fetchJson(channelUrl(series), true);
+      if (!response) return;
+      meta.hosts.youtube = nowMs;
+      const isFeed = response.ok && response.data.includes('<feed');
+      read[series] = isFeed ? nowMs : nowMs - CHANNEL_EVERY + 6 * MINUTE; // YouTube often fails once, then answers
+      const now = new Date(nowMs).toISOString();
+      meta.health.highlights = {
+        ok: isFeed, status: isFeed ? 200 : response.ok ? 502 : response.status, error: isFeed ? null : `${series}: ${response.error || 'not a video feed'}`,
+        lastUpstreamCallAt: now, lastSuccessAt: isFeed ? now : meta.health.highlights?.lastSuccessAt || null
+      };
+      if (!isFeed) return;
+      const list = parseVideos(response.data);
+      const taken = new Set(Object.values(videos).map((v) => v.id));
+      for (const ev of waiting.filter((e) => e.series === series)) {
+        const video = findVideo(ev, list.filter((v) => !taken.has(v.id)));
+        if (!video) continue;
+        taken.add(video.id);
+        videos[eventKey(ev)] = { id: video.id, inApp: playsInApp(series), at: startOf(ev) };
+      }
+      return;
+    }
+
+    // Older sessions: TheSportsDB sometimes links a video. YouTube says whether it is the right kind.
+    const linked = waiting.reverse().find((e) => linkedVideo(e.highlightUrl) && !videos[eventKey(e)]);
+    if (!linked) return;
+    const id = linkedVideo(linked.highlightUrl);
+    const response = await this.fetchJson('https://www.youtube.com/oembed?format=json&url=' + encodeURIComponent('https://www.youtube.com/watch?v=' + id));
+    if (!response) return;
+    meta.hosts.youtube = nowMs;
+    if (!response.ok && (response.status === 429 || response.status >= 500)) return; // asked again later
+    const right = response.ok && kindOf(response.data.title, linked.series) === linked.sessionType;
+    videos[eventKey(linked)] = { id: right ? id : null, inApp: playsInApp(linked.series), at: startOf(linked) };
+  }
+
+  /** F1 races, for the "worth watching" rating: how often the lead changed and cars passed. One race per 10 minutes. */
+  async runRatings(events, nowMs) {
+    const meta = this.meta(nowMs);
+    if (nowMs - (meta.hosts.ratings || 0) < 10 * MINUTE) return;
+    const tasks = this.get('tasks', {});
+    const race = events.filter((e) => {
+      const key = eventKey(e);
+      const found = this.data.get(`x:${key}`);
+      return e.series === 'F1' && e.sessionType === 'race' && endOf(e) + 2 * HOUR < nowMs && (e.fullResults || found?.final) &&
+        found?.extras?.passes === undefined && nowMs - (tasks[`rate:${key}`]?.at || 0) > DAY;
+    }).pop();
+    if (!race) return;
+    const key = eventKey(race);
+    meta.hosts.ratings = nowMs;
+    tasks[`rate:${key}`] = { at: nowMs, fails: 0 };
+    const list = await this.fetchJson(`${OPENF1}/sessions?year=${new Date(race.startIso).getUTCFullYear()}&session_name=Race`);
+    if (!list?.ok || !Array.isArray(list.data)) return;
+    const session = list.data.find((s) => Math.abs(Date.parse(s.date_start) - startOf(race)) < DAY);
+    let numbers = { passes: null };
+    if (session) {
+      const passes = await this.fetchJson(`${OPENF1}/overtakes?session_key=${session.session_key}`);
+      const first = await this.fetchJson(`${OPENF1}/position?session_key=${session.session_key}&position=1`);
+      if (!passes?.ok || !first?.ok || !Array.isArray(passes.data) || !Array.isArray(first.data)) return;
+      numbers = raceNumbers(passes.data, first.data, Date.parse(session.date_start));
+    }
+    const old = this.data.get(`x:${key}`);
+    this.data.set(`x:${key}`, { at: startOf(race), ...old, extras: { ...old?.extras, ...numbers } });
+  }
+
   stories() {
     return FEEDS.flatMap((f) => this.data.get(`news:${f.id}`) || []).sort((a, b) => b.published - a.published);
   }
@@ -583,6 +664,8 @@ export class Hub {
     const sent = this.get('sent', {});
     const held = this.get('held', {});
     const due = [...notificationsDue(events, nowMs), ...changeNotes(changes, nowMs)];
+    const stories = this.stories();
+    const standings = this.standings();
     this.pushes = 0;
     for (const [endpoint, entry] of Object.entries(subs)) {
       const quiet = isQuiet(entry, nowMs);
@@ -591,17 +674,23 @@ export class Hub {
         if (result === 'done') delete held[entry.id];
         if (result === 'gone') continue;
       }
-      for (const note of [...due, previewNote(events, entry, nowMs)]) {
+      for (const note of [...due, previewNote(events, entry, nowMs), storyNote(stories, entry, standings, sent, nowMs)]) {
         if (!note || !wants(entry, note)) continue;
         const id = `${note.id}|${entry.id}`;
         if (sent[id]) continue;
+        const told = () => {
+          sent[id] = nowMs;
+          if (note.kind !== 'story') return;
+          entry.storyAt = nowMs;
+          for (const story of note.stories) sent[`story|${story}|${entry.id}`] = nowMs;
+        };
         if (quiet) {
           (held[entry.id] = held[entry.id] || []).push(...note.items.map((item) => ({ ...item, kind: note.kind })));
-          sent[id] = nowMs;
+          told();
           continue;
         }
         const result = await this.send(endpoint, note.message(entry));
-        if (result === 'done') sent[id] = nowMs;
+        if (result === 'done') told();
         if (result === 'gone') break;
       }
     }
@@ -640,6 +729,7 @@ export class Hub {
     drop(this.get('tasks', {}), 4 * DAY, (v) => v.at);
     drop(this.get('sent', {}), 7 * DAY, (v) => v);
     drop(this.get('weather', {}), DAY, (v) => v.updatedAt);
+    drop(this.get('videos', {}), 800 * DAY, (v) => v.at);
   }
 
   /* --------------------------------------------------------------- Feed */
@@ -652,21 +742,8 @@ export class Hub {
     return list.join('; ') || null;
   }
 
-  feed() {
-    const nowMs = Date.now();
-    const meta = this.meta(nowMs);
-    const events = this.fullEvents();
-    const counts = {};
-    for (const [key, value] of this.data) {
-      if (key.startsWith('src:') && value) counts[value.health] = (counts[value.health] || 0) + value.events.length;
-    }
+  standings() {
     const f1 = this.get('f1', {});
-    counts.jolpicaDrivers = f1.drivers?.rows.length || 0;
-    counts.jolpicaConstructors = f1.constructors?.rows.length || 0;
-    counts.news = this.stories().length;
-    const health = {};
-    for (const [key, entry] of Object.entries(meta.health)) health[key] = { ...entry, count: counts[key] || 0 };
-
     const standings = {};
     for (const series of SERIES) {
       standings[series] = this.data.get(`table:${series}`) || { season: null, drivers: [], constructors: [] };
@@ -682,6 +759,26 @@ export class Hub {
         constructors: f1.constructors?.season === newest.season ? f1.constructors.rows : []
       };
     }
+    return standings;
+  }
+
+  feed() {
+    const nowMs = Date.now();
+    const meta = this.meta(nowMs);
+    const events = this.fullEvents();
+    const counts = {};
+    for (const [key, value] of this.data) {
+      if (key.startsWith('src:') && value) counts[value.health] = (counts[value.health] || 0) + value.events.length;
+    }
+    const f1 = this.get('f1', {});
+    counts.jolpicaDrivers = f1.drivers?.rows.length || 0;
+    counts.jolpicaConstructors = f1.constructors?.rows.length || 0;
+    counts.news = this.stories().length;
+    counts.highlights = Object.values(this.get('videos', {})).filter((v) => v.id).length;
+    const health = {};
+    for (const [key, entry] of Object.entries(meta.health)) health[key] = { ...entry, count: counts[key] || 0 };
+
+    const standings = this.standings();
     return {
       schema: SCHEMA,
       generatedAt: meta.lastSuccessAt ? new Date(meta.lastSuccessAt).toISOString() : null,
@@ -767,6 +864,10 @@ export class Hub {
         mutedSeries: chosen(body.mutedSeries, SERIES, old?.mutedSeries),
         mutedAlerts: chosen(body.mutedAlerts, ALERTS, old?.mutedAlerts),
         quiet: quietHours(body.quiet, old?.quiet),
+        fans: fansFrom(body.fans, old?.fans),
+        // Only stories from after someone was first followed are told about.
+        fansAt: old?.fans?.length ? old.fansAt : Date.now(),
+        storyAt: old?.storyAt || 0,
         seenAt: today,
         testedAt: old?.testedAt || 0
       };
@@ -787,6 +888,22 @@ export class Hub {
 
 /** The known names in a list the app sent, or what was saved before if it sent none. */
 const chosen = (list, known, before) => (Array.isArray(list) ? known.filter((k) => list.includes(k)) : before || []);
+
+/** Followed drivers and teams as "series|name", or what was saved before if the app sent none. */
+const fansFrom = (list, before) => (Array.isArray(list)
+  ? list.filter((f) => typeof f === 'string' && f.length <= 80 && SERIES.includes(f.split('|')[0]) && f.split('|')[1]).slice(0, MAX_FANS) : before || []);
+
+/** From OpenF1: passes, changes of leader and different leaders, from lights out. */
+export function raceNumbers(passes, first, start) {
+  const rows = first.filter((r) => r.position === 1).sort((a, b) => Date.parse(a.date) - Date.parse(b.date));
+  const pole = rows.filter((r) => Date.parse(r.date) < start).pop();
+  const order = [...(pole ? [pole] : []), ...rows.filter((r) => Date.parse(r.date) >= start)].map((r) => r.driver_number);
+  return {
+    passes: passes.length,
+    leadChanges: order.filter((n, i) => i > 0 && n !== order[i - 1]).length,
+    leaders: new Set(order).size
+  };
+}
 
 function validZone(zone) {
   try {

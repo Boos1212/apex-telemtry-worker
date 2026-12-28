@@ -3,7 +3,7 @@ import { MINUTE, HOUR, DAY, venueKey } from './sources.js';
 
 const WANTED = new Set(['race', 'quali', 'sprint', 'sq']);
 /** The alerts a subscriber can switch off, one per message below. */
-export const ALERTS = ['day', 'hour', 'start', 'results', 'moved', 'preview'];
+export const ALERTS = ['day', 'hour', 'start', 'results', 'moved', 'preview', 'story'];
 const MAX_LINES = 6;
 const SESSION_NAME = { quali: 'Qualifying', sprint: 'Sprint', sq: 'Sprint Qualifying' };
 
@@ -224,5 +224,8 @@ export function digest(held, entry, nowMs) {
     if (started) return `${s.name} started at ${clock(Date.parse(s.startIso), entry.timeZone)}`;
     return `${s.name} ${s.moved && !s.announced ? 'moved to' : 'starts'} ${when(s, entry.timeZone, nowMs)}`;
   });
-  return { title: 'During your quiet hours', body: shorten(lines), tag: 'quiet', url: linkTo([...sessions.keys()].map((k) => (k === 'preview' ? '' : k)).filter(Boolean).concat(sessions.has('preview') ? ['a', 'b'] : [])) };
+  const all = [...sessions.values()];
+  const url = all.length === 1 && all[0].text ? all[0].url || './' : all.every((s) => s.url) ? './?tab=NEWS'
+    : all.some((s) => s.text) ? './' : linkTo([...sessions.keys()]);
+  return { title: 'During your quiet hours', body: shorten(lines), tag: 'quiet', url };
 }

@@ -110,6 +110,58 @@ export function parseNews(xml, feed, nowMs) {
   });
 }
 
+/* ------------------------------------------------ Who a story is about */
+
+const plain = (t) => String(t || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+const count = (text, words) => text.split(` ${words} `).length - 1;
+
+/** The same rule as News.isAbout in the app (build/parts.js); keep the two in step. */
+export function isAbout(story, fan, standings) {
+  const [series, name] = fan.split('|');
+  if (!story.series.includes(series)) return false;
+  let full, last;
+  if (standings[series]?.constructors?.some((r) => r.name === name)) {
+    full = plain(name).replace(/ (f1 team|wrt\d*)$/, '');
+    if (series === 'WRC') full = full.startsWith('m sport') ? 'm sport' : full.split(' ')[0];
+    if (full === 'rb') full = 'racing bulls';
+    last = full;
+  } else {
+    const parts = plain(name).replace(/ (jr|sr|ii|iii)$/, '').split(' ');
+    full = parts.slice(-2).join(' ');
+    last = parts[parts.length - 1];
+  }
+  const texts = story.body.filter((b) => b[0] !== 'img').map((b) => b[1]);
+  const text = ` ${plain([story.title, ...texts].join(' '))} `;
+  const lead = ` ${plain([story.title, ...texts.slice(0, 2)].join(' '))} `;
+  return count(text, full) > 0 && (count(lead, last) > 0 || count(text, last) >= 3);
+}
+
+const STORY_FRESH = 12 * 60 * MINUTE;
+const STORY_GAP = 60 * MINUTE; // new stories within an hour share one message
+
+/** New stories about who this subscriber follows. Never the headline: it may give a result away. */
+export function storyNote(stories, entry, standings, sent, nowMs) {
+  if (!entry.fans?.length || entry.mutedAlerts?.includes('story') || nowMs - (entry.storyAt || 0) < STORY_GAP) return null;
+  const fans = entry.fans.filter((f) => !entry.mutedSeries?.includes(f.split('|')[0]));
+  const since = Math.max(nowMs - STORY_FRESH, entry.fansAt || 0);
+  const names = new Set();
+  const fresh = stories.filter((s) => {
+    if (s.published < since || sent[`story|${s.id}|${entry.id}`]) return false;
+    const about = fans.filter((f) => isAbout(s, f, standings));
+    for (const f of about) names.add(f.split('|')[1]);
+    return about.length > 0;
+  });
+  if (!fresh.length) return null;
+  const who = [...names];
+  const text = `${fresh.length === 1 ? 'New story' : `${fresh.length} new stories`} about ${who.length > 3 ? `${who.slice(0, 3).join(', ')} and others` : who.join(', ').replace(/, ([^,]*)$/, ' and $1')}`;
+  const url = fresh.length === 1 ? `./?story=${encodeURIComponent(fresh[0].id)}` : './?tab=NEWS';
+  return {
+    id: `stories|${nowMs}`, kind: 'story', stories: fresh.map((s) => s.id),
+    items: [{ key: `story-${nowMs}`, text, url }],
+    message: () => ({ title: 'News', body: text, tag: `stories-${nowMs}`, url })
+  };
+}
+
 /** New stories replace their older copies; the newest are kept. */
 export function mergeNews(old, fresh, nowMs) {
   const byId = new Map([...(old || []), ...fresh].map((s) => [s.id, s]));

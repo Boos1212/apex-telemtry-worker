@@ -523,12 +523,32 @@ export function dedupe(events) {
     }
   }
 
+  for (const group of groups.values()) dropClashes(group);
+
   return [...groups.values()]
     .flat()
     .map((entry) => entry.ev)
     .sort((a, b) => Date.parse(a.startIso) - Date.parse(b.startIso));
 }
 
+/**
+ * ESPN once listed Mid-Ohio at the very minute of Road America, a week early. No series
+ * races in two places at once, so when another source has one of the two on a
+ * nearby date, that date is believed and the race is shown once.
+ */
+function dropClashes(group) {
+  for (const wrong of [...group]) {
+    if (!group.some((e) => e !== wrong && e.start === wrong.start && e.venue !== wrong.venue && !e.ev.timeTbc && !wrong.ev.timeTbc)) continue;
+    const other = group.filter((e) => e !== wrong && e.venue === wrong.venue && e.start !== wrong.start && Math.abs(e.start - wrong.start) <= 10 * DAY &&
+      ![...e.providers].some((p) => wrong.providers.has(p)));
+    if (other.length !== 1) continue;
+    const kept = { ...wrong.ev };
+    for (const [field, value] of Object.entries(other[0].ev)) if (!kept[field] && value) kept[field] = value;
+    Object.assign(kept, { startIso: other[0].ev.startIso, timeTbc: other[0].ev.timeTbc });
+    other[0].ev = kept;
+    group.splice(group.indexOf(wrong), 1);
+  }
+}
 
 /** Approximate venue positions, used for weather. */
 export const VENUE_COORDS = {
