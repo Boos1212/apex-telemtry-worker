@@ -15,6 +15,7 @@ import {
 } from './notify.js';
 import { FEEDS, NEWS_EVERY, parseNews, mergeNews, storyNote } from './news.js';
 import { CHANNELS, LOOK_FOR, channelUrl, parseVideos, findVideo, linkedVideo, kindOf, playsInApp } from './highlights.js';
+import { GRANDS_PRIX, parseGrandsPrix, parseWeekend, matchWeekend } from './replays.js';
 
 export const SCHEMA = 5;
 
@@ -156,6 +157,7 @@ export class Hub {
     const weather = this.get('weather', {});
     const winners = this.get('winners', {});
     const videos = this.get('videos', {});
+    const replays = this.get('replays', {});
     return this.baseEvents().map((ev) => {
       const key = eventKey(ev);
       const found = this.data.get(`x:${key}`);
@@ -178,6 +180,7 @@ export class Hub {
       }
       if (ev.circuitId && winners[ev.circuitId]) out.pastWinners = winners[ev.circuitId].list;
       if (videos[key]?.id) out.video = { id: videos[key].id, inApp: videos[key].inApp };
+      if (replays[key]) out.appleTv = replays[key].url;
       return out;
     });
   }
@@ -216,6 +219,7 @@ export class Hub {
       await this.runNews(nowMs);
       await this.runHighlights(events, nowMs);
       await this.runRatings(events, nowMs);
+      await this.runReplays(events, nowMs);
       this.prune(nowMs);
 
       const busy = near.some((e) => nowMs >= startOf(e) - 75 * MINUTE && nowMs <= endOf(e) + 2 * HOUR);
@@ -631,6 +635,42 @@ export class Hub {
     this.data.set(`x:${key}`, { at: startOf(race), ...old, extras: { ...old?.extras, ...numbers } });
   }
 
+  /** Apple TV's page for each F1 session. One page per 4 minutes: the list daily, a Grand Prix once, and again around its weekend. */
+  async runReplays(events, nowMs) {
+    const meta = this.meta(nowMs);
+    if (nowMs - (meta.hosts.appleTv || 0) < 4 * MINUTE) return;
+    const known = this.get('grandsPrix', { listAt: 0, pages: {} });
+    const isNear = (p) => nowMs > p.from - 2 * DAY && nowMs < p.to + 3 * DAY;
+    const listDue = nowMs - known.listAt >= DAY;
+    const page = listDue ? null : Object.values(known.pages).find((p) => !p.at || (nowMs - p.at >= 6 * HOUR && (p.from ? isNear(p) : nowMs - p.at >= DAY)));
+    if (!listDue && !page) return;
+    const response = await this.fetchJson(page ? page.url : GRANDS_PRIX, true);
+    if (!response) return;
+    meta.hosts.appleTv = nowMs;
+
+    let ok = false;
+    if (page) {
+      const weekend = response.ok && parseWeekend(response.data);
+      page.at = nowMs;
+      if (weekend) {
+        ok = true;
+        Object.assign(page, { from: weekend.from, to: weekend.to });
+        const replays = this.get('replays', {});
+        for (const { event, url } of matchWeekend(weekend, events)) replays[eventKey(event)] = { url, at: startOf(event) };
+      }
+    } else {
+      const list = response.ok ? parseGrandsPrix(response.data) : [];
+      ok = list.length > 0;
+      known.listAt = ok ? nowMs : nowMs - DAY + HOUR;
+      if (ok) known.pages = Object.fromEntries(list.map((p) => [p.id, { ...known.pages[p.id], ...p }]));
+    }
+    const now = new Date(nowMs).toISOString();
+    meta.health.appleTv = {
+      ok, status: ok ? 200 : response.ok ? 502 : response.status, error: ok ? null : response.error || 'no F1 sessions on the page',
+      lastUpstreamCallAt: now, lastSuccessAt: ok ? now : meta.health.appleTv?.lastSuccessAt || null
+    };
+  }
+
   stories() {
     return FEEDS.flatMap((f) => this.data.get(`news:${f.id}`) || []).sort((a, b) => b.published - a.published);
   }
@@ -730,6 +770,7 @@ export class Hub {
     drop(this.get('sent', {}), 7 * DAY, (v) => v);
     drop(this.get('weather', {}), DAY, (v) => v.updatedAt);
     drop(this.get('videos', {}), 800 * DAY, (v) => v.at);
+    drop(this.get('replays', {}), 800 * DAY, (v) => v.at);
   }
 
   /* --------------------------------------------------------------- Feed */
