@@ -244,6 +244,35 @@ export function parseNascar(data) {
   return out;
 }
 
+/**
+ * TheSportsDB results are typed by hand, one finisher per line, in one of two shapes:
+ *   1 /Driver /Team /time          or, under a "Pos | No | Team | Drivers | Gap" heading:   1 | 38 | Team | A / B | gap
+ * Only the first table is read: a second one is another class or the championship. Prose gives null.
+ */
+export function parseResultTable(text) {
+  const rows = [];
+  let columns = null;
+  for (const line of String(text || '').replace(/<br\s*\/?>/gi, '\n').replace(/<[^>]*>/g, ' ').split(/\r?\n/)) {
+    if (/championship|standings/i.test(line) && !/^\s*\d/.test(line)) break;
+    if (/^\s*pos\s*\|/i.test(line)) {
+      if (rows.length) break;
+      columns = line.split('|').map((c) => c.trim().toLowerCase());
+      continue;
+    }
+    const m = line.match(/^\s*P?(\d{1,3})[.)]?\s*([/|])\s*(.+)$/i);
+    if (!m) continue;
+    const pos = Number(m[1]);
+    if (rows.length && pos <= rows[rows.length - 1].pos) break;
+    const cells = m[3].split(m[2]).map((c) => c.replace(/\s+/g, ' ').trim());
+    const cell = (re) => (columns ? cells[columns.findIndex((c) => re.test(c)) - 1] || '' : '');
+    const row = m[2] === '/'
+      ? { pos, driver: cells[0], team: cells[1] || '', number: '', status: cells[2] || '' }
+      : { pos, driver: cell(/^drivers?$/).replace(/\s*\([A-Z]{2,3}\)/g, ''), team: cell(/^team$/), number: cell(/^(no|number)\.?$/), status: cell(/^(gap|time)$/) };
+    if (row.driver) rows.push(row);
+  }
+  return rows.length >= 2 && rows[0].pos === 1 ? rows : null;
+}
+
 export function parseSportsDb(data, series) {
   const out = [];
   for (const item of data?.events || []) {
@@ -257,7 +286,10 @@ export function parseSportsDb(data, series) {
 
     const title = cleanTitle(item.strEvent);
     const meta = sessionMeta(item.strEvent, series, title);
-    const result = item.strResult
+    const fullResults = parseResultTable(item.strResult);
+    const result = fullResults
+      ? fullResults.slice(0, 3).map((r) => `${r.pos}. ${r.driver}`).join(' • ')
+      : item.strResult
       ? String(item.strResult).replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 320)
       : null;
     const round = Number(item.intRound) > 0 && Number(item.intRound) < 100 ? String(item.intRound) : null;
@@ -276,6 +308,7 @@ export function parseSportsDb(data, series) {
       roundNumber: round,
       durationMin: meta.minutes,
       statusOverride: result ? 'FINISHED' : null,
+      fullResults,
       resultSummary: result,
       timeTbc,
       ms

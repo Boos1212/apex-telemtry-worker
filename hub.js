@@ -568,8 +568,12 @@ export class Hub {
     const videos = this.get('videos', {});
     const read = this.get('channelsRead', {});
     const waiting = events.filter((e) => CHANNELS[e.series] && TIMED.has(e.sessionType) && startOf(e) < nowMs && !videos[eventKey(e)]?.id);
-    const series = [...new Set(waiting.filter((e) => nowMs < endOf(e) + LOOK_FOR && (e.series === 'WRC' || nowMs > endOf(e))).map((e) => e.series))]
+    const due = [...new Set(waiting.filter((e) => nowMs < endOf(e) + LOOK_FOR && (e.series === 'WRC' || nowMs > endOf(e))).map((e) => e.series))]
       .filter((s) => nowMs - (read[s] || 0) >= CHANNEL_EVERY).sort((a, b) => (read[a] || 0) - (read[b] || 0))[0];
+    // Between races one channel is still read each day (hourly while failing), so the status shows whether YouTube answers.
+    const last = meta.health.highlights;
+    const quiet = nowMs - (Date.parse(last?.lastUpstreamCallAt) || 0) >= (last?.ok ? DAY : HOUR);
+    const series = due || (quiet && Object.keys(CHANNELS).sort((a, b) => (read[a] || 0) - (read[b] || 0))[0]);
 
     if (series) {
       const response = await this.fetchJson(channelUrl(series), true);
