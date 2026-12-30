@@ -74,7 +74,7 @@ export function resultRequest(ev, live) {
       .sort((a, b) => Math.abs(Date.parse(a.startIso) - start) - Math.abs(Date.parse(b.startIso) - start))[0];
     if (!hit) return null;
     const done = hit.statusOverride === 'FINISHED';
-    if (hit.fullResults) return { rows: hit.fullResults, final: done };
+    if (hit.fullResults) return { rows: hit.fullResults, classes: hit.resultClasses || null, final: done };
     return hit.resultSummary ? { rows: [], summary: hit.resultSummary, final: true } : null;
   };
 

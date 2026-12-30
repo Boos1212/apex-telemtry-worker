@@ -73,9 +73,16 @@ function eastern(ms) {
 /** The day a US session is on. An unknown time sits at midday UTC, which is the same Eastern date. */
 const easternDate = (ms) => eastern(ms).date;
 
-function highlightSearchUrl(series, title, label, ms) {
-  const query = [series, title, label, new Date(ms).getUTCFullYear(), 'highlights'].join(' ');
-  return 'https://www.youtube.com/results?search_query=' + encodeURIComponent(query);
+/**
+ * A YouTube search for one session's highlights: series, year, event and session,
+ * e.g. "WEC 2026 6 Hours of Monza Race highlights". The session is left out when the title already says it.
+ */
+export function youtubeSearchUrl(series, title, label, ms) {
+  const session = String(label || '').replace(/^round\s*\d+\s*[·:-]\s*/i, '').trim();
+  const name = String(title || '').trim();
+  const year = Number.isNaN(ms) ? '' : new Date(ms).getUTCFullYear();
+  const words = [series, year, name, session && !name.toLowerCase().includes(session.toLowerCase()) ? session : '', 'highlights'];
+  return 'https://www.youtube.com/results?search_query=' + encodeURIComponent(words.filter(Boolean).join(' ').replace(/\s+/g, ' '));
 }
 
 function makeEvent(fields) {
@@ -83,7 +90,7 @@ function makeEvent(fields) {
   return {
     session: rest.sessionLabel,
     startIso: new Date(ms).toISOString(),
-    highlightUrl: highlightSearchUrl(rest.series, rest.title, rest.sessionLabel, ms),
+    highlightUrl: youtubeSearchUrl(rest.series, rest.title, rest.sessionLabel, ms),
     ...rest
   };
 }
@@ -247,22 +254,49 @@ export function parseNascar(data) {
 /**
  * TheSportsDB results are typed by hand, one finisher per line, in one of two shapes:
  *   1 /Driver /Team /time          or, under a "Pos | No | Team | Drivers | Gap" heading:   1 | 38 | Team | A / B | gap
- * Only the first table is read: a second one is another class or the championship. Prose gives null.
+ * A multi-class race (WEC, IMSA) gives one table per class, each under a heading such as "HYPERCAR".
+ * A second table without a class heading is something else (a championship, another session), so it ends the read.
  */
-export function parseResultTable(text) {
-  const rows = [];
+const CLASS_NAME = /^(hypercar|lmh|lmdh|lmp ?[123]|lmgt ?3|lmgte ?(pro|am)?|gte ?(pro|am)?|gtp|gtd( ?pro)?|gt ?[34]( ?(pro|am))?|gtlm|p[12]|rally ?[1-5]|wrc ?[23]?|moto ?[23e]|overall)$/i;
+const NOT_A_CLASS = /\b(results?|race|qualifying|practice|sprint|warm ?up|final|classification|retired|retirements|dnf|dns|dsq|notes?|source|round)\b/i;
+const isClassHeading = (line) => {
+  const text = line.replace(/[*_:#=-]+/g, ' ').replace(/\s+/g, ' ').trim();
+  if (text.length < 2 || text.length > 24) return null;
+  if (CLASS_NAME.test(text)) return text;
+  return /^[A-Z0-9 +]+$/.test(text) && /[A-Z]{2}/.test(text) && !/\d{3}/.test(text) && !NOT_A_CLASS.test(text) ? text : null;
+};
+
+/** [{ name, rows }] per class, the overall table first; null when no table could be read. */
+export function parseResultClasses(text) {
+  const classes = [];
+  let rows = [];
   let columns = null;
+  let heading = null; // the last class name seen above the table being read
+  let name = null;
+  const close = () => {
+    if (rows.length >= 2 && rows[0].pos === 1) classes.push({ name, rows });
+    rows = [];
+  };
   for (const line of String(text || '').replace(/<br\s*\/?>/gi, '\n').replace(/<[^>]*>/g, ' ').split(/\r?\n/)) {
-    if (/championship|standings/i.test(line) && !/^\s*\d/.test(line)) break;
+    if (/championship|standings/i.test(line) && !/^\s*\d/.test(line) && !isClassHeading(line)) break;
+    const title = isClassHeading(line);
+    if (title) { heading = title; continue; }
     if (/^\s*pos\s*\|/i.test(line)) {
-      if (rows.length) break;
+      if (rows.length) {
+        if (!heading || heading === name) break;
+        close();
+      }
       columns = line.split('|').map((c) => c.trim().toLowerCase());
       continue;
     }
     const m = line.match(/^\s*P?(\d{1,3})[.)]?\s*([/|])\s*(.+)$/i);
     if (!m) continue;
     const pos = Number(m[1]);
-    if (rows.length && pos <= rows[rows.length - 1].pos) break;
+    if (rows.length && pos <= rows[rows.length - 1].pos) {
+      if (pos !== 1 || !heading || heading === name) break;
+      close();
+    }
+    if (!rows.length) name = heading;
     const cells = m[3].split(m[2]).map((c) => c.replace(/\s+/g, ' ').trim());
     const cell = (re) => (columns ? cells[columns.findIndex((c) => re.test(c)) - 1] || '' : '');
     const row = m[2] === '/'
@@ -270,7 +304,16 @@ export function parseResultTable(text) {
       : { pos, driver: cell(/^drivers?$/).replace(/\s*\([A-Z]{2,3}\)/g, ''), team: cell(/^team$/), number: cell(/^(no|number)\.?$/), status: cell(/^(gap|time)$/) };
     if (row.driver) rows.push(row);
   }
-  return rows.length >= 2 && rows[0].pos === 1 ? rows : null;
+  close();
+  if (!classes.length) return null;
+  // Names only matter when there is more than one class to choose from.
+  if (classes.length === 1) classes[0].name = null;
+  return classes;
+}
+
+/** The first table's finishers: the overall order, or the top class of a multi-class race. */
+export function parseResultTable(text) {
+  return parseResultClasses(text)?.[0].rows || null;
 }
 
 export function parseSportsDb(data, series) {
@@ -286,7 +329,8 @@ export function parseSportsDb(data, series) {
 
     const title = cleanTitle(item.strEvent);
     const meta = sessionMeta(item.strEvent, series, title);
-    const fullResults = parseResultTable(item.strResult);
+    const classes = parseResultClasses(item.strResult);
+    const fullResults = classes?.[0].rows || null;
     const result = fullResults
       ? fullResults.slice(0, 3).map((r) => `${r.pos}. ${r.driver}`).join(' • ')
       : item.strResult
@@ -309,11 +353,11 @@ export function parseSportsDb(data, series) {
       durationMin: meta.minutes,
       statusOverride: result ? 'FINISHED' : null,
       fullResults,
+      resultClasses: classes?.length > 1 ? classes : null,
       resultSummary: result,
       timeTbc,
       ms
     });
-    if (/^https?:\/\//i.test(item.strVideo || '')) event.highlightUrl = item.strVideo.trim();
     out.push(event);
   }
   return out;
@@ -545,7 +589,7 @@ export function dedupe(events) {
 
     match.providers.add(provider);
     const target = match.ev;
-    for (const field of ['circuit', 'venueName', 'city', 'country', 'roundNumber', 'fullResults', 'resultSummary']) {
+    for (const field of ['circuit', 'venueName', 'city', 'country', 'roundNumber', 'fullResults', 'resultClasses', 'resultSummary']) {
       if (!target[field] && ev[field]) target[field] = ev[field];
     }
     if (ev.statusOverride && !target.statusOverride) target.statusOverride = ev.statusOverride;

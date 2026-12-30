@@ -14,7 +14,6 @@ import {
   ALERTS, notificationsDue, wants, timeChanges, changeNotes, isQuiet, quietHours, previewNote, digest
 } from './notify.js';
 import { FEEDS, NEWS_EVERY, parseNews, mergeNews, storyNote } from './news.js';
-import { CHANNELS, LOOK_FOR, channelUrl, parseVideos, findVideo, linkedVideo, kindOf, playsInApp } from './highlights.js';
 import { GRANDS_PRIX, parseGrandsPrix, parseWeekend, matchWeekend } from './replays.js';
 
 export const SCHEMA = 5;
@@ -29,11 +28,11 @@ const SLOWEST_RETRY = 2 * HOUR; // a job read less often than this is retried so
 const LIVE_EVERY = 55 * 1000;
 const RESULT_EVERY = 115 * 1000;
 const WEATHER_EVERY = 10 * MINUTE - 10 * 1000;
-const CHANNEL_EVERY = 20 * MINUTE;
 const MAX_FANS = 60;
 const MAX_SUBSCRIBERS = 10;
 const UNUSED_AFTER = 30 * DAY; // a phone checks in each time the app opens
 const TIMED = new Set(['race', 'quali', 'sprint', 'sq']);
+export const RETIRED = ['videos', 'channelsRead'];
 
 const startOf = (ev) => Date.parse(ev.startIso);
 const endOf = (ev) => startOf(ev) + (ev.durationMin || 120) * MINUTE;
@@ -156,7 +155,6 @@ export class Hub {
   fullEvents() {
     const weather = this.get('weather', {});
     const winners = this.get('winners', {});
-    const videos = this.get('videos', {});
     const replays = this.get('replays', {});
     return this.baseEvents().map((ev) => {
       const key = eventKey(ev);
@@ -166,6 +164,9 @@ export class Hub {
       if (found) {
         if (found.rows?.length) {
           out.fullResults = found.rows;
+          // Classes go with the table they came from, so the first class is always the order shown.
+          const classes = found.classes || out.resultClasses;
+          out.resultClasses = classes?.[0]?.rows[0]?.driver === found.rows[0]?.driver ? classes : null;
           out.resultSummary = found.rows.slice(0, 3).map((r) => `${r.pos}. ${r.driver}`).join(' \u2022 ');
         } else if (found.summary) out.resultSummary = found.summary;
         out.resultsFinal = Boolean(found.final) || out.resultsFinal;
@@ -179,7 +180,6 @@ export class Hub {
         if (hours.length) out.weather = { updatedAt: forecast.updatedAt, hours };
       }
       if (ev.circuitId && winners[ev.circuitId]) out.pastWinners = winners[ev.circuitId].list;
-      if (videos[key]?.id) out.video = { id: videos[key].id, inApp: videos[key].inApp };
       if (replays[key]) out.appleTv = replays[key].url;
       return out;
     });
@@ -217,10 +217,10 @@ export class Hub {
       await this.runBackground(nowMs);
       await this.runNotifications(nowMs);
       await this.runNews(nowMs);
-      await this.runHighlights(events, nowMs);
       await this.runRatings(events, nowMs);
       await this.runReplays(events, nowMs);
       this.prune(nowMs);
+      await this.retire();
 
       const busy = near.some((e) => nowMs >= startOf(e) - 75 * MINUTE && nowMs <= endOf(e) + 2 * HOUR);
       if (busy) {
@@ -561,55 +561,6 @@ export class Hub {
     };
   }
 
-  /** Official highlights: one channel or one linked video per run, only while a session still lacks its video. */
-  async runHighlights(events, nowMs) {
-    const meta = this.meta(nowMs);
-    if (nowMs - (meta.hosts.youtube || 0) < HOST_GAP) return;
-    const videos = this.get('videos', {});
-    const read = this.get('channelsRead', {});
-    const waiting = events.filter((e) => CHANNELS[e.series] && TIMED.has(e.sessionType) && startOf(e) < nowMs && !videos[eventKey(e)]?.id);
-    const due = [...new Set(waiting.filter((e) => nowMs < endOf(e) + LOOK_FOR && (e.series === 'WRC' || nowMs > endOf(e))).map((e) => e.series))]
-      .filter((s) => nowMs - (read[s] || 0) >= CHANNEL_EVERY).sort((a, b) => (read[a] || 0) - (read[b] || 0))[0];
-    // Between races one channel is still read each day (hourly while failing), so the status shows whether YouTube answers.
-    const last = meta.health.highlights;
-    const quiet = nowMs - (Date.parse(last?.lastUpstreamCallAt) || 0) >= (last?.ok ? DAY : HOUR);
-    const series = due || (quiet && Object.keys(CHANNELS).sort((a, b) => (read[a] || 0) - (read[b] || 0))[0]);
-
-    if (series) {
-      const response = await this.fetchJson(channelUrl(series), true);
-      if (!response) return;
-      meta.hosts.youtube = nowMs;
-      const isFeed = response.ok && response.data.includes('<feed');
-      read[series] = isFeed ? nowMs : nowMs - CHANNEL_EVERY + 6 * MINUTE; // YouTube often fails once, then answers
-      const now = new Date(nowMs).toISOString();
-      meta.health.highlights = {
-        ok: isFeed, status: isFeed ? 200 : response.ok ? 502 : response.status, error: isFeed ? null : `${series}: ${response.error || 'not a video feed'}`,
-        lastUpstreamCallAt: now, lastSuccessAt: isFeed ? now : meta.health.highlights?.lastSuccessAt || null
-      };
-      if (!isFeed) return;
-      const list = parseVideos(response.data);
-      const taken = new Set(Object.values(videos).map((v) => v.id));
-      for (const ev of waiting.filter((e) => e.series === series)) {
-        const video = findVideo(ev, list.filter((v) => !taken.has(v.id)));
-        if (!video) continue;
-        taken.add(video.id);
-        videos[eventKey(ev)] = { id: video.id, inApp: playsInApp(series), at: startOf(ev) };
-      }
-      return;
-    }
-
-    // Older sessions: TheSportsDB sometimes links a video. YouTube says whether it is the right kind.
-    const linked = waiting.reverse().find((e) => linkedVideo(e.highlightUrl) && !videos[eventKey(e)]);
-    if (!linked) return;
-    const id = linkedVideo(linked.highlightUrl);
-    const response = await this.fetchJson('https://www.youtube.com/oembed?format=json&url=' + encodeURIComponent('https://www.youtube.com/watch?v=' + id));
-    if (!response) return;
-    meta.hosts.youtube = nowMs;
-    if (!response.ok && (response.status === 429 || response.status >= 500)) return; // asked again later
-    const right = response.ok && kindOf(response.data.title, linked.series) === linked.sessionType;
-    videos[eventKey(linked)] = { id: right ? id : null, inApp: playsInApp(linked.series), at: startOf(linked) };
-  }
-
   /** F1 races, for the "worth watching" rating: how often the lead changed and cars passed. One race per 10 minutes. */
   async runRatings(events, nowMs) {
     const meta = this.meta(nowMs);
@@ -773,8 +724,15 @@ export class Hub {
     drop(this.get('tasks', {}), 4 * DAY, (v) => v.at);
     drop(this.get('sent', {}), 7 * DAY, (v) => v);
     drop(this.get('weather', {}), DAY, (v) => v.updatedAt);
-    drop(this.get('videos', {}), 800 * DAY, (v) => v.at);
     drop(this.get('replays', {}), 800 * DAY, (v) => v.at);
+  }
+
+  /** Data from features that were removed: the YouTube video lookup, replaced by a search link in the app. */
+  async retire() {
+    for (const key of RETIRED) if (this.data.has(key)) await this.remove(key);
+    const meta = this.meta();
+    delete meta.health.highlights;
+    delete meta.hosts.youtube;
   }
 
   /* --------------------------------------------------------------- Feed */
@@ -819,7 +777,6 @@ export class Hub {
     counts.jolpicaDrivers = f1.drivers?.rows.length || 0;
     counts.jolpicaConstructors = f1.constructors?.rows.length || 0;
     counts.news = this.stories().length;
-    counts.highlights = Object.values(this.get('videos', {})).filter((v) => v.id).length;
     const health = {};
     for (const [key, entry] of Object.entries(meta.health)) health[key] = { ...entry, count: counts[key] || 0 };
 

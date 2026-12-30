@@ -3,7 +3,7 @@
  * page links to each event; an event page carries a schedule table in track
  * time. Nothing here is a typed-in list of rounds or times.
  */
-import { coordsFor, sessionMeta, HOUR, DAY } from './sources.js';
+import { coordsFor, sessionMeta, youtubeSearchUrl, HOUR, DAY } from './sources.js';
 
 export const FE_CALENDAR = 'https://www.fiaformulae.com/en/calendar';
 export const pageUrl = (slug) => `https://www.fiaformulae.com/en/${slug}`;
@@ -86,8 +86,7 @@ export function untimedRaces(rounds, pageEvents) {
       session: 'Race', sessionLabel: 'Race', sessionType: 'race',
       circuit: '', venueName: '', city: '', country: '',
       roundNumber: r.round, durationMin: 60, statusOverride: null, resultSummary: null, timeTbc: true, startIso,
-      highlightUrl: 'https://www.youtube.com/results?search_query=' +
-        encodeURIComponent(`Formula E ${title} Race ${r.date.slice(0, 4)} highlights`)
+      highlightUrl: youtubeSearchUrl('Formula E', title, 'Race', Date.parse(startIso))
     };
   });
 }
@@ -125,8 +124,7 @@ export function feEvents(slug, page, zone) {
       durationMin: s.minutes || meta.minutes,
       statusOverride: null, resultSummary: null, timeTbc: false,
       startIso: new Date(ms).toISOString(),
-      highlightUrl: 'https://www.youtube.com/results?search_query=' +
-        encodeURIComponent(`Formula E ${page.title} ${meta.label} ${new Date(ms).getUTCFullYear()} highlights`)
+      highlightUrl: youtubeSearchUrl('Formula E', page.title, meta.label, ms)
     };
   });
 }
